@@ -3,6 +3,12 @@
 All notable changes to dsh-dcp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.15.0] - 2026-11-30
+
+### Changed
+
+- **Compaction notices are now off by default** (behavior change) — the `dcp: compacted N history items (~X tokens, trigger)` row is no longer appended after every trigger, saving roughly 15–25 tokens of context per compaction. The default was `true` since 0.4.0; after upgrading, opt back in explicitly with `/dcp set notice on` (this session) or `notice: true` in the mount block's `config:` section (persistent). Model-switch suggestion rows are unaffected — they answer only to `onModelSwitch`. `NOTICE_DEFAULT` in `lib/config.js` is now the single source of truth: the resolver default, the plugin schema default (`z.boolean().default(NOTICE_DEFAULT)`), both READMEs and the bundled `dsh-dcp-config` skill all derive from it, closing the same declared-but-default-less schema gap that #1 closed for `protectedTools`.
+
 ## [0.14.2] - 2026-11-17
 
 ### Added
