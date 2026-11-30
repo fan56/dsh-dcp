@@ -94,7 +94,7 @@ test('compactNow passes the trigger-label read on derived receivers', async () =
 
 test('recordCompaction on derived receivers shares state with the original engine', () => {
   const session = fakeSession('shared')
-  const engine = new DcpEngine(mockCtx([session]), {})
+  const engine = new DcpEngine(mockCtx([session]), { notice: true })
   const result = { shadowedSeqs: [1, 2], shadowedTokenCount: 42, summarySeq: 7 }
 
   let calls = 0

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DcpEngine } from '../lib/index.js'
-import { splitConfig, resolveDcpConfig, PROTECTED_TOOLS, RUNTIME_SETTABLE } from '../lib/config.js'
+import { splitConfig, resolveDcpConfig, PROTECTED_TOOLS, NOTICE_DEFAULT, RUNTIME_SETTABLE } from '../lib/config.js'
 
 test('splitConfig forwards basic keys and dcp keys', () => {
   const { basic, dcp } = splitConfig({
@@ -45,15 +45,16 @@ test('resolveDcpConfig defaults and validates tokenEstimate', () => {
   assert.throws(() => resolveDcpConfig({ tokenEstimate: 'auto' }), /tokenEstimate must be "cjk" or "ascii"/)
 })
 
-test('resolveDcpConfig defaults and validates roundInterval and notice', () => {
+test('resolveDcpConfig defaults roundInterval and notice to off, and validates both', () => {
   assert.equal(resolveDcpConfig({}).roundInterval, 50)
-  assert.equal(resolveDcpConfig({}).notice, true)
+  assert.equal(resolveDcpConfig({}).notice, false, 'compaction notices are off by default')
+  assert.equal(NOTICE_DEFAULT, false, 'NOTICE_DEFAULT is the single source of truth')
   assert.equal(resolveDcpConfig({ roundInterval: 100 }).roundInterval, 100)
   assert.equal(resolveDcpConfig({ roundInterval: 0 }).roundInterval, 0)
   assert.throws(() => resolveDcpConfig({ roundInterval: -1 }), /roundInterval must be a non-negative integer/)
   assert.throws(() => resolveDcpConfig({ roundInterval: 2.5 }), /roundInterval must be a non-negative integer/)
   assert.throws(() => resolveDcpConfig({ roundInterval: '100' }), /roundInterval must be a non-negative integer/)
-  assert.equal(resolveDcpConfig({ notice: false }).notice, false)
+  assert.equal(resolveDcpConfig({ notice: true }).notice, true, 'an explicit notice: true still opts in')
   assert.throws(() => resolveDcpConfig({ notice: 'no' }), /notice must be a boolean/)
 })
 
@@ -83,4 +84,16 @@ test('the plugin schema carries the protectedTools default (#1)', () => {
   assert.deepEqual(materialized.protectedTools, ['write', 'edit', 'apply_patch'])
   const explicitEmpty = /** @type {any} */ (DcpEngine.Config({ protectedTools: [] }))
   assert.deepEqual(explicitEmpty.protectedTools, [])
+})
+
+test('the plugin schema materializes the notice default and keeps explicit true', () => {
+  // Same seam as #1: a declared-but-default-less z.boolean() is materialized
+  // by the host as undefined, so the effective default came from the resolver.
+  // With .default(NOTICE_DEFAULT) the materialized value IS the documented
+  // default, and an explicit notice: true still opts in.
+  const empty = /** @type {any} */ (DcpEngine.Config({}))
+  assert.equal(empty.notice, NOTICE_DEFAULT)
+  assert.equal(Object.prototype.hasOwnProperty.call(empty, 'notice'), true, 'notice key is materialized')
+  const optedIn = /** @type {any} */ (DcpEngine.Config({ notice: true }))
+  assert.equal(optedIn.notice, true)
 })

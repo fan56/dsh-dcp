@@ -137,7 +137,7 @@ test('auto mode compacts at the next idle boundary with the model-switch label',
   const session = fakeSession('m4')
   const agent = { session, options: {} }
   const ctx = listenerCtx()
-  const engine = new DcpEngine(ctx, { onModelSwitch: 'auto' })
+  const engine = new DcpEngine(ctx, { onModelSwitch: 'auto', notice: true })
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
   fire(ctx, 'session/event', session, route('b', 'm2'))
@@ -249,7 +249,7 @@ test('a manual compact between detection and the next idle satisfies the switch'
   const session = fakeSession('m10')
   const agent = { session, options: {} }
   const ctx = listenerCtx()
-  const engine = new DcpEngine(ctx, { onModelSwitch: 'auto' })
+  const engine = new DcpEngine(ctx, { onModelSwitch: 'auto', notice: true })
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
   fire(ctx, 'session/event', session, route('b', 'm2'))

@@ -48,7 +48,7 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 | `tokenEstimate` | `cjk` | CJK（中/日/韩/全角）按 ~2 字符/token 计价；`ascii` 与宿主一致 |
 | `protectedTools` | `['write', 'edit', 'apply_patch']` | 写侧工具（子串匹配）的重复调用不折叠进 dedup 标注 |
 | `roundInterval` | 50 | 每 N 条 assistant message（一次 LLM 往返）触发一次压缩；`0` 关闭 |
-| `notice` | `true` | 压缩后在会话追加一行通知 |
+| `notice` | `false` | 压缩后在会话追加一行通知（默认关闭；`/dcp set notice on` 或配置 `notice: true` 开启） |
 | `onModelSwitch` | `notice` | 模型切换后：`notice` 提醒执行 `/dcp compact`；`auto` 下一个空闲点自动压缩；`off` 关闭 |
 | `modelSwitchMinTokens` | 32768 | 模型切换提醒/自动压缩的上下文下限（宿主 tokenMeter 实测）：不足则忽略该次切换；`0` 关闭此门 |
 
@@ -85,7 +85,7 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 - **subagent 同样生效**：进程内子代理（含 continuable 与 one-shot）走同一套事件分发，
   压力/溢出/轮数/模型切换对每个会话独立计数、独立触发。
 - **两类通知行相互独立**：压缩通知行受 `notice` 管，模型切换提醒行受 `onModelSwitch` 管。
-- `notice` 通知行本身也是上下文（每次压缩约 15–25 tokens）；`notice: false` 可关。
+- `notice` 通知行本身也是上下文（每次压缩约 15–25 tokens），默认关闭；`/dcp set notice on` 或配置 `notice: true` 可开。
 
 ## 排障
 

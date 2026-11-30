@@ -178,7 +178,7 @@ test('roundInterval 0 (explicit off) and auto: false never trigger', async () =>
 
 test('recordCompaction appends a bounded notice row and bumps /dcp stats', () => {
   const ctx = listenerCtx()
-  const engine = new DcpEngine(ctx, { language: 'zh' })
+  const engine = new DcpEngine(ctx, { language: 'zh', notice: true })
   const session = fakeSession('s6')
   engine.recordCompaction(session, { shadowedSeqs: [1, 2, 3], shadowedTokenCount: 23456 }, 'auto')
   assert.equal(engine.dcpStats.compactions, 1)
@@ -202,7 +202,7 @@ test('notice: false records stats without appending; append failures never propa
   assert.equal(session.appended.length, 0)
 
   const ctx = listenerCtx()
-  const engine = new DcpEngine(ctx, {})
+  const engine = new DcpEngine(ctx, { notice: true })
   const hostile = { header: { id: 's8' }, append: () => { throw new Error('session closed') } }
   engine.recordCompaction(hostile, { shadowedSeqs: [1], shadowedTokenCount: 10 }, 'manual')
   assert.equal(engine.dcpStats.compactions, 1)
@@ -264,7 +264,7 @@ const fakeResult = () => ({ shadowedSeqs: [1, 2, 3], shadowedTokenCount: 777, su
 test('real compactNow override: round label reaches the notice; counter is consumed', async () => {
   const agent = { session: fakeSession('r1'), options: {} }
   const ctx = listenerCtx()
-  const engine = new DcpEngine(ctx, { roundInterval: 1, language: 'zh' })
+  const engine = new DcpEngine(ctx, { roundInterval: 1, language: 'zh', notice: true })
   const calls = { superCompactNow: 0 }
   await withStubbedSuper('compactNow', async () => {
     calls.superCompactNow += 1
@@ -287,7 +287,7 @@ test('real compactNow override: round label reaches the notice; counter is consu
 
 test('real compactNow override: direct call labels manual and appends its notice', async () => {
   const agent = { session: fakeSession('r2'), options: {} }
-  const engine = new DcpEngine(listenerCtx(), { roundInterval: 5 })
+  const engine = new DcpEngine(listenerCtx(), { roundInterval: 5, notice: true })
   await withStubbedSuper('compactNow', async () => fakeResult(), async () => {
     await engine.compactNow(agent, new AbortController().signal)
   })
@@ -330,7 +330,7 @@ test('real compactRegion override: records stats only, no per-region notice', as
 
 test('real compactIfNeeded override: one notice per trigger event, labeled by kind', async () => {
   const agent = { session: fakeSession('r5'), options: {} }
-  const engine = new DcpEngine(listenerCtx(), {})
+  const engine = new DcpEngine(listenerCtx(), { notice: true })
   await withStubbedSuper('compactIfNeeded', async () => fakeResult(), async () => {
     await engine.compactIfNeeded(agent, 'pressure', new AbortController().signal)
   })
