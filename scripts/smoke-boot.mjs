@@ -155,12 +155,13 @@ export default function apply(ctx, config = {}) {
       hasDcp: false, commandCount: 0,
     }
     try {
-      const root = ctx.root
-      if (!root || !root.registry || typeof root.registry.values !== 'function') {
-        throw new Error('ctx.root.registry.values() unavailable')
+      // rc.1: registry is a root-context own property; ctx.root is an
+      // inject-guarded proxy accessor and cannot be read from an observer.
+      if (!ctx.registry || typeof ctx.registry.values !== 'function') {
+        throw new Error('ctx.registry.values() unavailable')
       }
       const rows = []
-      for (const runtime of root.registry.values()) {
+      for (const runtime of ctx.registry.values()) {
         if (!runtime || !runtime.fibers) continue
         for (const fiber of runtime.fibers) rows.push(row(fiber))
       }
@@ -170,7 +171,7 @@ export default function apply(ctx, config = {}) {
         if (!VALID.has(d.state)) s.enumError = 'DcpEngine state ' + d.state + ' outside 0..5'
       }
       try {
-        const commands = root.reflect.get('commands', true)
+        const commands = ctx.reflect.get('commands', true)
         if (!commands || typeof commands.list !== 'function') {
           throw new Error('commands service or commands.list unavailable')
         }
