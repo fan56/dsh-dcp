@@ -28,6 +28,7 @@ function mockCtx() {
         return () => {}
       },
     },
+    sessionProjections: { register: () => () => {} },
     __commands: commands,
   }
 }

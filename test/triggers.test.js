@@ -39,6 +39,7 @@ function listenerCtx() {
         return () => {}
       },
     },
+    sessionProjections: { register: () => () => {} },
     __commands: commands,
   }
 }

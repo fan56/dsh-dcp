@@ -42,6 +42,7 @@ function listenerCtx() {
       measure: () => ({ surfaceTokens: ctx.__surfaceTokens }),
     },
     skills: { registerProvider() { return () => {} } },
+    sessionProjections: { register: () => () => {} },
   }
   return ctx
 }
