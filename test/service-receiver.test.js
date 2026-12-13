@@ -42,6 +42,7 @@ function mockCtx(sessions = []) {
         return () => {}
       },
     },
+    sessionProjections: { register: () => () => {} },
     sessions: { list: () => sessions },
   }
 }

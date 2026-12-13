@@ -42,6 +42,7 @@ function mockCtx() {
       measure: () => ({ totalTokens: 0, nodes: [] }),
     },
     skills: { registerProvider: () => () => {} },
+    sessionProjections: { register: () => () => {} },
   }
 }
 
