@@ -1,7 +1,7 @@
 {
   "name": "@aiwayds/dsh-dcp",
   "version": "0.15.2",
-  "description": "Deterministic context-pruning compaction backend for dsh (DeepSeek Harness) — zero-LLM summaries, /dcp command, works out of the box. Design references Opencode-DCP/opencode-dynamic-context-pruning.",
+  "description": "Deterministic zero-LLM context compaction for dsh — /dcp command, works out of the box.",
   "type": "module",
   "main": "lib/index.js",
   "icon": "./icon.svg",
@@ -25,7 +25,8 @@
     "LICENSE",
     "cordis.patch.yml",
     "icon.svg",
-    "locale/*.json"
+    "locale/*.json",
+    "detail"
   ],
   "scripts": {
     "test": "node --test && node test/packaged-upgrade.test.mjs",

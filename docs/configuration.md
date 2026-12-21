@@ -1,0 +1,152 @@
+# 配置与参考
+
+dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制、检查点结构、卸载与已知边界。事实对齐远端 `main` 分支（核对日期 2026-12-22；源码出处：`lib/config.js`、`lib/command.js`、`lib/index.js`、`lib/summarizer.js`）。
+
+## 配置入口（两条路）
+
+1. **会话内临时调参**：`/dcp set <键> <值>`，只影响当前会话，重启失效。
+2. **持久化**：dsh-dcp 挂载块的 `config:` 段。两条挂载路径写的默认块相同：
+
+```yaml
+- insert:
+    - id: dsh-dcp
+      name: <dsh-dcp 的挂载名>
+      config:
+        thresholdRatio: 0.7
+        language: zh
+```
+
+- **Bundle 方式**（`dsh plugin add @aiwayds/dsh-dcp` 或列在 profile 的 `bundles`）自动应用包内 `cordis.patch.yml`，同时禁用官方 `compaction-basic`、挂载 dsh-dcp。
+- **setup 脚本方式**（`npx dsh-dcp-setup`）向 patch 文件追加同样的挂载块（`thresholdRatio: 0.7`、`language: zh`，见 `lib/setup.js` 的 `mountBlock()`），修改前带日期备份、幂等、只追加。
+- **默认值口径**：`thresholdRatio: 0.7` 与 `language: zh` 是**挂载块写入的值**，不是包解析默认——不写 `config:` 时，`language` 的包默认是 `en`（`lib/config.js` 的 `DEFAULTS`），`thresholdRatio` 走上游 `compaction-basic` 默认（0.8）。手工挂载想要中文摘要必须写 `language: zh`。
+- 配置里出现未知键会直接报错（`DcpConfig: unknown key "..."`），拼写错误不会被默认值掩盖。
+
+## 配置键全表
+
+### dsh-dcp 自己的键
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `dedup` | `true` | 标注重复工具调用（`{tool}({args}) ran Nx` 折叠进 Critical Context）；名字命中 write/edit/patch/delete/remove/mkdir/move/rename/create 的工具受 `protectedTools` 保护，不折叠 |
+| `purgeErrors` | `true` | 旧报错折叠成"省略 N 条较早的报错"，保留最近若干条（受 `maxItems` 约束）；`false` 时全部保留（同样受条数上限约束） |
+| `maxItems` | `10` | 每个 section 的最大条目数 |
+| `maxItemChars` | `200` | 单条目最大字符数（超长截断加省略号） |
+| `maxSummaryTokens` | `2048` | 摘要 token 预算上限 |
+| `language` | `en`（挂载写 `zh`） | 摘要语言；`zh` 额外启用中文报错关键词（失败/错误/报错/异常/找不到等）与「待办：」标记识别 |
+| `tokenEstimate` | `cjk` | `cjk`：CJK 字符按 ~2 字符/token、ASCII 按 4 字符/token；`ascii`：全部 4 字符/token，与宿主口径一致 |
+| `protectedTools` | `['write', 'edit', 'apply_patch']` | 写侧工具保护名单：命中名单的工具调用不参与 dedup 折叠。只能走配置持久化，`/dcp set` 不可调 |
+| `roundInterval` | `50` | 每 N 条 assistant message 触发一次压缩；`0` 关闭。任何一次压缩（含压力触发）都会重置计数 |
+| `notice` | `false` | 压缩后在会话追加一行通知（每次约 15–25 tokens 上下文开销，默认关闭）。`/dcp set notice on` 临时开启，配置 `notice: true` 持久开启 |
+| `onModelSwitch` | `notice` | 模型切换后：`notice` 提醒执行 `/dcp compact`；`auto` 在下一个空闲点自动压缩（需上游压缩总开关 `auto` 开启，否则降级为 `notice`）；`off` 关闭 |
+| `modelSwitchMinTokens` | `32768` | 模型切换触发/提醒的上下文下限（按宿主 tokenMeter 实测计价）；`0` 关闭该门 |
+
+### 转发给上游 compaction-basic 的键
+
+| 键 | 说明 |
+|---|---|
+| `thresholdRatio` | 压力触发阈值，占上下文窗口比例；上游默认 0.8，两条挂载路径均写入 0.7 |
+| `headroomTokens` | 压力预算额外余量（非负整数，上游 0.1.7 引入）：压力上限 = 上下文窗口 − 路由请求预留输出（`maxTokens`）− 本余量；小窗口模型建议下调 |
+| `retainRatio` / `retainTokens` | 保留尾巴（继承上游）；`thresholdRatio` 必须高于 `retainRatio` |
+| `summarizationProvider` / `summarizationModel` | 上游 LLM 摘要路由——被 dsh-dcp 替换后不再使用 |
+| `maxTokens` | 路由请求预留输出 |
+| `compactionRetries` / `maxOverflowRetries` | 上游重试次数 |
+| `modelPolicies` | 按 provider/model 覆盖以上策略键（继承上游形状） |
+| `auto` | 上游压缩总开关。关掉后轮数触发不注册，模型切换的 `auto` 模式降级为 `notice` |
+
+## /dcp 命令
+
+| 命令 | 作用 |
+|---|---|
+| `/dcp` | 立即压缩（零 LLM）；等同于 `/dcp compact` |
+| `/dcp status` | 状态块：当前配置、压缩次数、省下的 token、per-session 概览 |
+| `/dcp help`、`--help`、`-h` | 打印命令用法 |
+| `/dcp set <键> <值>` | 会话内调参，并提示持久化写法 |
+
+> **0.11.0 起语义变更**：裸 `/dcp` 由「显示状态」改为「立即压缩」，状态输出移到 `/dcp status`。
+
+**`/dcp set` 可调的十二个键**：`dedup`、`purgeErrors`、`maxItems`、`maxItemChars`、`maxSummaryTokens`、`language`、`tokenEstimate`、`thresholdRatio`、`roundInterval`、`notice`、`onModelSwitch`、`modelSwitchMinTokens`。布尔键接受 `on/off/true/false`；`thresholdRatio` 取 (0, 1] 且必须高于 `retainRatio`；其余数值键按非负/正整数校验。未知键或非法值直接返回错误说明，不生效。
+
+**典型输出**：
+
+```
+> /dcp compact
+Compacted 42 history items (~613 tokens) deterministically — no LLM call used.
+
+> /dcp status
+dsh-dcp 0.15.2 — deterministic compaction backend (zero LLM summarization calls)
+config: dedup=true purgeErrors=true maxItems=10 maxItemChars=200 maxSummaryTokens=2048 language=zh tokenEstimate=cjk protectedTools=[write, edit, apply_patch] thresholdRatio=0.7 roundInterval=50 notice=false onModelSwitch=notice minTokens=32768
+stats: 2 compactions, ~666 tokens shadowed, 2 LLM summary calls avoided
+per-session: session-1 (2 compactions, ~666 tokens)
+last compaction: 2026/12/22 10:00:00
+```
+
+- `/dcp compact` 无可压历史时输出 `No compactable history yet.`；失败按原因返回 `busy` / `cancelled` / `changed` / `summary` / `commit` / `persistence` 六种文案，会话内容不变。
+- `/dcp set` 的成功输出附带持久化提示：把同样的键值写进 `~/.dsh/cordis.patch.yml` 挂载块的 `config:` 段。
+- `status` 的 per-session 概览列出每个发生过压缩的会话（含 subagent，独立计数），已销毁的会话自动消失；一行封顶，最多显示前 10 个，超出显示 `+N more`。
+
+## 触发机制
+
+| 触发 | 时机 | 要点 |
+|---|---|---|
+| 压力 | 每步请求前 | token ≥ `thresholdRatio` × 上下文窗口（受 `headroomTokens` 余量约束）；继承官方，多次 region 提交各计一次统计 |
+| 溢出恢复 | 模型报 context 超限 | 继承官方 |
+| 轮数 | 累计 `roundInterval` 条 assistant message（一条 = 一次 LLM 往返，每轮工具迭代各算一条） | 到达条数后在第一个空闲点触发（阈值之下也压）；`busy`/`cancelled` 保留累计，下次空闲点重试；`0` 关闭；需上游总开关 `auto` 开启 |
+| 模型切换 | 会话实际路由的 provider/model 变化 | 折叠每请求的 `request/context` 路由快照，覆盖所有切换入口（TUI `/model`、Web 客户端、默认模型设置变更）；首个请求只播种基线 |
+| 手动 | `/dcp`、`/dcp compact`、`/compact` | 随时可用 |
+
+**模型切换的两道门控**（`notice` 与 `auto` 都要过）：
+
+1. **新鲜度门**：距上次提交的压缩不足 10 条 assistant message 的切换被忽略——刚压完没有旧账可甩（常量，不是配置键）。
+2. **体量门**：上下文实测计价不足 `modelSwitchMinTokens`（默认 32768）时忽略；测不到 tokenMeter 时 fail-open（只留新鲜度门）。`0` 关闭该门。
+
+**subagent 同样生效**：进程内 subagent（含 continuable 与 one-shot 子代理）走同一套事件分发，压力/溢出/轮数/模型切换对子会话独立计数、独立触发；轮数按 assistant message 计数，所以全程只有一个 turn 的 one-shot 子代理（多次工具迭代）也能触发。
+
+**压缩可见性**：每次触发事件后可选择追加一行通知（前端渲染为折叠行）。该行也会随请求发给模型（每次压缩约 15–25 tokens），默认关闭；`notice: true` 或 `/dcp set notice on` 开启。中英文案固定，例如 `dcp: 已压缩 12 条历史（约 444 tokens，round）` / `dcp: model switched provider/a → provider/b — run /dcp compact first ...`。
+
+## 检查点结构
+
+dsh-dcp 输出与官方 compaction-basic 相同的 section 名，下游消费者和后续官方压缩可以互相合并：`Primary Request and Intent`、`Key Technical Concepts`、`Files and Code`、`Errors and Fixes`、`Pending Jobs`、`Current Work`、`Next Step`、`Critical Context`。
+
+- 摘要预算 = min(`maxSummaryTokens`，压缩区域的 45%)；超预算时逐级降密（条目 10→3→2、单条 200→80→60 字符），最后兜底为固定形状的极简摘要。
+- 上一检查点中仍有效的 section（意图/概念/文件/报错/关键上下文）会被继承合并、按序去重；文件行按"新近优先"合并。
+- 注入型上下文（skill 目录、AGENTS.md 指令、producer 快照）与压缩通知行不计入检查点——宿主每轮重发它们，复制进检查点是浪费。
+
+## 卸载
+
+**Bundle 方式**：
+
+```bash
+dsh plugin --profile <name> remove @aiwayds/dsh-dcp
+```
+
+宿主自动收敛：bundles 条目移除、patch 层随包消失，官方 `compaction-basic` 恢复。
+
+**setup 脚本方式**：
+
+```bash
+npx dsh-dcp-setup --remove                        # 默认 home patch
+npx dsh-dcp-setup --remove --profile tui          # 指定 profile
+npx dsh-dcp-setup --remove /path/to/cordis.patch.yml
+```
+
+`--remove` 只删除 setup 写入的挂载块（含你调过的 config），修改前同样带日期备份；手工写的挂载块（无 setup 标记注释）不受影响；删完文件为空时自动删除文件。两条 WARN：文件里若还留有 `compaction-basic` 的 disable 条目，官方压缩后端会保持关闭——不是给 dsh-dcp 用的就手动删掉；同一文件里另一处 dsh-dcp 挂载不会被碰。
+
+不执行反向步骤直接卸包，patch 里的绝对路径会指向已消失的安装目录，profile 启动将以 module-not-found 失败。
+
+## 内置 skill
+
+随包注册 `dsh-dcp-config` skill（`skills/dsh-dcp-config/SKILL.md`，经 `ctx.skills.registerProvider`）：会话里涉及压缩、`/dcp`、调参时指南自动加载，含 `ask_user_question` 交互式调参向导与 `config:` 段持久化写法。
+
+## 开发
+
+```bash
+pnpm install && pnpm test
+```
+
+Node 版本要求：`^24.22.3 || >=26.13.1`（`package.json` 的 `engines`）。
+
+## 已知边界
+
+- **不做语义归纳**：保留"出现过的事实"，不"理解"代码；需要深度语义摘要用官方 `compaction-basic`。
+- **不重复 dsh 已有能力**：工具结果剪枝（`compaction-tool-result-pruner`）、`/compact` 命令、UI 检查点卡片都是宿主自带。
+- **只影响挂载它的 profile**：web profile 没挂 tui、没写挂载，继续用官方压缩。
