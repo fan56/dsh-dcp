@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "dsh-dcp",
-    "description": "确定性、零 LLM 摘要的上下文修剪压缩后端，附 /dcp 命令，开箱即用。"
+    "description": "确定性、零 LLM 调用的上下文压缩后端，附 /dcp 命令，开箱即用。",
+    "detail": "detail/DETAIL.zh.md"
   }
 }
