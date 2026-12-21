@@ -1,5 +1,13 @@
-<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">
-  <path d="M5 5.5h14M8 12h8M5 18.5h14"/>
-  <path d="m10.4 1.8 1.6 1.6 1.6-1.6"/>
-  <path d="m10.4 22.2 1.6-1.6 1.6 1.6"/>
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="dcp-bars" x1="7" y1="10" x2="29" y2="26" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#56E3A0" />
+      <stop offset="1" stop-color="#149E6B" />
+    </linearGradient>
+  </defs>
+  <path d="M14.5 5.2L18 8.7L21.5 5.2" stroke="#38BDF8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M14.5 30.8L18 27.3L21.5 30.8" stroke="#38BDF8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="6.5" y="10.8" width="23" height="3.4" rx="1.7" fill="url(#dcp-bars)" fill-opacity="0.85" />
+  <rect x="10.5" y="16.3" width="15" height="3.4" rx="1.7" fill="#56E3A0" />
+  <rect x="6.5" y="21.8" width="23" height="3.4" rx="1.7" fill="url(#dcp-bars)" fill-opacity="0.85" />
 </svg>
