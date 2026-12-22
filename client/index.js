@@ -1,9 +1,12 @@
 /**
  * dsh-dcp, browser half (serves both Web and Desktop via dsh-client-modules).
  *
- * Registers configuration views on the Plugins page:
- * - `plugins.bundle.config` keyed `@aiwayds/dsh-dcp` (shown on the bundle detail page)
- * - `plugins.row.config` keyed `@aiwayds/dsh-dcp#dsh-dcp` (summary + row config page)
+ * Registers the configuration page only on the left sidebar navigation entry:
+ * - `main` keyed `dsh-dcp` (panel rendered after selecting the sidebar entry)
+ * - `sidebar.panellist` id `dsh-dcp` (navigation row)
+ *
+ * The Plugins page slots (`plugins.bundle.config` / `plugins.row.config`) are
+ * intentionally not registered, so configuration is not exposed on the plugin page.
  *
  * All editable keys are `.volatile()` on the host `DcpEngine.Config`, so saving
  * submits a single revision-fenced `form.mutate(ops, revision)` and takes effect
@@ -32,7 +35,6 @@ window.__ModuleLoader__.load({
     const PACKAGE_NAME = '@aiwayds/dsh-dcp'
     const ENTRY_ID = 'dsh-dcp'
     const PANEL_ID = 'dsh-dcp'
-    const ROW_KEY = `${PACKAGE_NAME}#${ENTRY_ID}`
     const NS = 'dshDcp'
     const STATS_RPC_METHOD = 'dsh-dcp/stats'
     const STYLE_ATTR = 'data-plugin'
@@ -134,10 +136,6 @@ window.__ModuleLoader__.load({
         panelLabel: 'DCP 压缩',
         panelTitle: 'dsh-dcp 上下文压缩',
         panelDesc: '零 LLM 确定性压缩与表面剪枝；保存后立即生效，无需重启。',
-        summaryLine: '零 LLM 确定性压缩 · 阈值 {threshold}% · 轮数 {round} · 摘要 {lang} · 剪枝{prune}',
-        pruneOn: '开',
-        pruneOff: '关',
-        roundOff: '关',
         statsTitle: '运行统计',
         statsRefresh: '刷新',
         statsRefreshing: '刷新中…',
@@ -239,10 +237,6 @@ window.__ModuleLoader__.load({
         panelLabel: 'DCP',
         panelTitle: 'dsh-dcp Context Pruning',
         panelDesc: 'Deterministic zero-LLM compaction & surface pruning; saved edits apply immediately without restart.',
-        summaryLine: 'Zero-LLM compaction · threshold {threshold}% · round {round} · lang {lang} · prune {prune}',
-        pruneOn: 'on',
-        pruneOff: 'off',
-        roundOff: 'off',
         statsTitle: 'Live stats',
         statsRefresh: 'Refresh',
         statsRefreshing: 'Refreshing…',
@@ -1021,25 +1015,13 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** One-line localized summary rendered on row cards / missing description fallback. */
-    function renderSummary(state, t) {
-      const cfg = normalizeConfig(state && state.value)
-      const roundText = cfg.roundInterval > 0 ? String(cfg.roundInterval) : t('roundOff')
-      return formatTemplate(t('summaryLine'), {
-        threshold: Math.round(cfg.thresholdRatio * 100),
-        round: roundText,
-        lang: cfg.language,
-        prune: cfg.pruneBeforeCompact ? t('pruneOn') : t('pruneOff'),
-      })
-    }
-
     /** Resolve the configForms entry for `dsh-dcp` when the page owner did not pass `props.form`. */
     function configFormOf(ctx) {
       const forms = ctx && typeof ctx.get === 'function' ? ctx.get('configForms') : undefined
       return forms && typeof forms.get === 'function' ? forms.get(ENTRY_ID) : undefined
     }
 
-    /** Full interactive configuration page shared by bundle and row slots. */
+    /** Full interactive configuration page rendered in the sidebar panel. */
     function DcpConfigPage({ t, state, mutate, connection }) {
       const acceptedValue = state && state.value && typeof state.value === 'object' ? state.value : {}
       const writable = state ? state.writable !== false : false
@@ -1684,7 +1666,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Wrapper that binds a live `configForms` entry when rendered via `plugins.bundle.config` or without `props.form`. */
+    /** Wrapper that binds a live `configForms` entry when rendered without `props.form`. */
     function LiveConfigHost({ ctx, t, view, providedForm }) {
       const form = providedForm || configFormOf(ctx)
       const [snapshot, setSnapshot] = useState(() => {
@@ -1703,7 +1685,6 @@ window.__ModuleLoader__.load({
         return form.subscribe(() => setSnapshot(form.getSnapshot()))
       }, [form])
 
-      if (view === 'summary') return renderSummary(snapshot, t)
       if (!form || !snapshot) {
         return h('p', { className: 'dsh-dcp-desc', 'data-dcp-config-unavailable': '' }, t('unavailable'))
       }
@@ -1766,36 +1747,10 @@ window.__ModuleLoader__.load({
         }, 'dsh-dcp: config page styles')
       }
 
-      const RowPage = (props) => h(LiveConfigHost, {
-        ctx,
-        t: typeof props.t === 'function' ? props.t : t,
-        view: props.view,
-        providedForm: props.form,
-      })
-
-      const BundlePage = (props) => h(LiveConfigHost, {
-        ctx,
-        t: typeof props.t === 'function' ? props.t : t,
-        view: 'page',
-        providedForm: props.form,
-      })
-
       const SidebarPanel = (props) => h(DcpSidebarPanel, {
         ctx,
         t: typeof props.t === 'function' ? props.t : t,
       })
-
-      ctx.effect(() => ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
-        name: 'plugins.bundle.config',
-        key: PACKAGE_NAME,
-        locale: NS,
-      }, BundlePage)), 'dsh-dcp: bundle configuration page')
-
-      ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
-        name: 'plugins.row.config',
-        key: ROW_KEY,
-        locale: NS,
-      }, RowPage)), 'dsh-dcp: row configuration page')
 
       ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
         name: 'main',
@@ -1819,7 +1774,6 @@ window.__ModuleLoader__.load({
         PACKAGE_NAME,
         ENTRY_ID,
         PANEL_ID,
-        ROW_KEY,
         NS,
         DEFAULTS,
         PRESETS,
@@ -1828,7 +1782,6 @@ window.__ModuleLoader__.load({
         numericInputsOf,
         validateDraft,
         diffOps,
-        renderSummary,
         DcpConfigPage,
         DcpPanelIcon,
         DcpSidebarPanel,
