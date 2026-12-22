@@ -1,6 +1,6 @@
 ---
 name: dsh-dcp-config
-description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南。凡涉及上下文压缩、/dcp 命令、压缩调参（阈值/密度/语言/轮数触发/模型切换），或要配置 dcp 时先读本指南：裸 /dcp 即压缩、/dcp status 看状态与 /dcp set 十二个可调键、持久化到 cordis.patch.yml 挂载块 config: 段（dsh-dcp-setup 管理）、ask_user_question 调参向导、五类触发（压力/溢出/轮数/模型切换/手动）、subagent 会话独立计数生效。触发词：dcp、压缩、compaction、上下文超限、摘要、thresholdRatio、roundInterval、onModelSwitch。"
+description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南。凡涉及上下文压缩、/dcp 命令、压缩调参（阈值/剪枝/保护规则/密度/语言/轮数触发/模型切换），或要配置 dcp 时先读本指南：裸 /dcp 即压缩、支持中文子命令（压缩/剪枝/上下文/状态/帮助/设置）与 /dcp set 十七个可调键、Web/Desktop 左侧栏 DCP 压缩入口与插件页可视化配置（volatile 热更新）、持久化到 cordis.patch.yml 挂载块 config: 段（dsh-dcp-setup 管理）、ask_user_question 调参向导、五类触发（压力/溢出/轮数/模型切换/手动）、subagent 会话独立计数生效。触发词：dcp、压缩、剪枝、compaction、上下文超限、摘要、thresholdRatio、roundInterval、onModelSwitch、pruneBeforeCompact、protectedFilePatterns。"
 ---
 
 # dsh-dcp 使用指南（确定性上下文压缩）
@@ -9,13 +9,15 @@ description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南�
 > （去重 / 折错 / 密度控制），中文场景优先（CJK 计价、中文报错与"待办："识别），
 > 附轮数触发。压力触发、保留尾巴、溢出恢复、tool-pairing 安全机制全部继承官方，只替换"摘要"这一环。
 
-## 配置入口（两条路）
+## 配置入口（三条路）
 
-1. **会话内临时调参**：`/dcp set <键> <值>`，只影响当前会话，重启失效。十二个可调键：
-   `dedup` `purgeErrors` `maxItems` `maxItemChars` `maxSummaryTokens` `language`
-   `tokenEstimate` `thresholdRatio` `roundInterval` `notice` `onModelSwitch`
-   `modelSwitchMinTokens`。
-2. **持久化**：cordis.patch.yml 里 dsh-dcp 挂载块的 `config:` 段。用
+1. **Web / Desktop 可视化配置**：点击左侧栏 **DCP 压缩**（或打开 **Plugins → dsh-dcp**），可实时查看压缩/剪枝统计、一键应用预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 与 `protectedFilePatterns` 标签列表）。所有可编辑键均为 `volatile`，保存后**立即热生效，无需重启**。
+2. **会话内临时调参**：`/dcp set <键> <值>`（或 `/dcp 设置 <键> <值>`，支持中文子命令 `压缩/剪枝/上下文/状态/帮助/设置` 及中文布尔值 `开/关/开启/关闭/是/否`），只影响当前会话，重启失效。十七个可调键：
+   `dedup` `purgeErrors` `pruneBeforeCompact` `purgeErrorTurns` `maxItems`
+   `maxItemChars` `maxSummaryTokens` `language` `tokenEstimate` `thresholdRatio`
+   `headroomTokens` `retainRatio` `retainTokens` `roundInterval` `notice`
+   `onModelSwitch` `modelSwitchMinTokens`。
+3. **持久化**：cordis.patch.yml 里 dsh-dcp 挂载块的 `config:` 段。用
    `npx dsh-dcp-setup` 写入并维护（带 marker 注释、改动前日期备份、幂等）；
    `--remove` 只删 setup 写的块，手工写的块不受影响。bundle 方式
    （`dsh plugin add @aiwayds/dsh-dcp` 或列在 profile `bundles`）自动挂载，无需手写 patch。
@@ -40,13 +42,16 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `dedup` | `true` | 重复工具调用折叠成一条标注 |
-| `purgeErrors` | `true` | 旧报错折叠成一条提示 |
+| `dedup` | `true` | 重复工具调用（规范化 JSON 签名）去重剪枝或折叠成标注 |
+| `purgeErrors` | `true` | 旧报错保留关键行、折叠冗长主体 |
+| `pruneBeforeCompact` | `true` | 压力/溢出时先执行零 LLM 表面剪枝；降回阈值以下即跳过摘要 |
+| `purgeErrorTurns` | `4` | 报错至少经过 N 个 assistant 轮次后才允许剪枝（`0` 立即允许） |
 | `maxItems` / `maxItemChars` | 10 / 200 | 摘要密度（条数 / 单条字符上限） |
 | `maxSummaryTokens` | 2048 | 摘要 token 预算 |
 | `language` | `en`（代码默认；bundle 挂载默认 `zh`） | 摘要语言；`zh` 额外识别中文报错和"待办：" |
 | `tokenEstimate` | `cjk` | CJK（中/日/韩/全角）按 ~2 字符/token 计价；`ascii` 与宿主一致 |
-| `protectedTools` | `['write', 'edit', 'apply_patch']` | 写侧工具（子串匹配）的重复调用不折叠进 dedup 标注 |
+| `protectedTools` | `['write', 'edit', 'apply_patch']` | 写侧工具（子串或 glob 如 `mcp__*`）跳过 dedup/剪枝 |
+| `protectedFilePatterns` | `[]` | 文件 glob 保护名单（如 `**/AGENTS.md`、`*.env`），跳过剪枝且检查点置顶 |
 | `roundInterval` | 50 | 每 N 条 assistant message（一次 LLM 往返）触发一次压缩；`0` 关闭 |
 | `notice` | `false` | 压缩后在会话追加一行通知（默认关闭；`/dcp set notice on` 或配置 `notice: true` 开启） |
 | `onModelSwitch` | `notice` | 模型切换后：`notice` 提醒执行 `/dcp compact`；`auto` 下一个空闲点自动压缩；`off` 关闭 |

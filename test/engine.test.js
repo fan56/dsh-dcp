@@ -110,17 +110,67 @@ test('constructor rejects unknown config keys loudly', () => {
 })
 
 test('static Config normalization keeps policy and dcp keys intact', () => {
-  const resolved = DcpEngine.Config({
+  const resolved = /** @type {any} */ (DcpEngine.Config({
     dedup: false,
     maxItems: 5,
     thresholdRatio: 0.7,
     tokenEstimate: 'ascii',
     modelPolicies: [{ provider: 'p', model: 'm', retainRatio: 0.1 }],
-  })
-  assert.equal(resolved.dedup, false)
-  assert.equal(resolved.maxItems, 5)
-  assert.equal(resolved.thresholdRatio, 0.7)
-  assert.equal(resolved.tokenEstimate, 'ascii')
+  }))
+  assert.equal(resolved.dedup.get(), false)
+  assert.equal(resolved.maxItems.get(), 5)
+  assert.equal(resolved.thresholdRatio.get(), 0.7)
+  assert.equal(resolved.tokenEstimate.get(), 'ascii')
   assert.equal(resolved.modelPolicies[0].provider, 'p')
   assert.equal(resolved.modelPolicies[0].retainRatio, 0.1)
+})
+
+test('loader/volatile-update hot-reloads both dcp and basic policy keys without remount', () => {
+  const listeners = new Map()
+  const warnings = []
+  const ctx = {
+    ...mockCtx(),
+    on: (event, fn) => {
+      const list = listeners.get(event) ?? []
+      list.push(fn)
+      listeners.set(event, list)
+      return () => {}
+    },
+    logger: { info: () => {}, warn: (msg) => warnings.push(msg) },
+  }
+  const makeBox = (initial) => {
+    let val = initial
+    return { get: () => val, set: (next) => { val = next } }
+  }
+  const raw = {
+    thresholdRatio: makeBox(0.7),
+    retainRatio: makeBox(0.16),
+    headroomTokens: makeBox(65536),
+    roundInterval: makeBox(50),
+    dedup: makeBox(true),
+    protectedFilePatterns: makeBox([]),
+  }
+  const engine = new DcpEngine(ctx, raw)
+  assert.equal(engine.config.thresholdRatio, 0.7)
+  assert.equal(engine.dcp.roundInterval, 50)
+  assert.equal(engine.dcp.dedup, true)
+
+  // Valid volatile update
+  raw.thresholdRatio.set(0.6)
+  raw.roundInterval.set(25)
+  raw.dedup.set(false)
+  raw.protectedFilePatterns.set(['*.env'])
+  for (const fn of listeners.get('loader/volatile-update') ?? []) fn([['thresholdRatio'], ['roundInterval'], ['dedup']])
+  assert.equal(engine.config.thresholdRatio, 0.6)
+  assert.equal(engine.dcp.roundInterval, 25)
+  assert.equal(engine.dcp.dedup, false)
+  assert.deepEqual(engine.dcp.protectedFilePatterns, ['*.env'])
+  assert.equal(warnings.length, 0)
+
+  // Invalid cross-field ratio (retainRatio >= thresholdRatio) is rejected cleanly
+  raw.retainRatio.set(0.8)
+  for (const fn of listeners.get('loader/volatile-update') ?? []) fn([['retainRatio']])
+  assert.equal(engine.config.retainRatio, 0.16)
+  assert.equal(warnings.length, 1)
+  assert.ok(warnings[0].includes('retainRatio'))
 })

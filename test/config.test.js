@@ -22,12 +22,27 @@ test('resolveDcpConfig fills defaults and freezes', () => {
   const resolved = resolveDcpConfig({})
   assert.equal(resolved.dedup, true)
   assert.equal(resolved.purgeErrors, true)
+  assert.equal(resolved.pruneBeforeCompact, true)
+  assert.equal(resolved.purgeErrorTurns, 4)
   assert.equal(resolved.maxItems, 10)
   assert.equal(resolved.maxItemChars, 200)
   assert.equal(resolved.maxSummaryTokens, 2048)
   assert.equal(resolved.language, 'en')
   assert.deepEqual(resolved.protectedTools, ['write', 'edit', 'apply_patch'])
+  assert.deepEqual(resolved.protectedFilePatterns, [])
   assert.throws(() => { /** @type {any} */ (resolved).dedup = false }, /Cannot assign/)
+})
+
+test('resolveDcpConfig validates new prune and protection keys', () => {
+  assert.equal(resolveDcpConfig({ pruneBeforeCompact: false }).pruneBeforeCompact, false)
+  assert.throws(() => resolveDcpConfig({ pruneBeforeCompact: 'no' }), /pruneBeforeCompact must be a boolean/)
+  assert.equal(resolveDcpConfig({ purgeErrorTurns: 0 }).purgeErrorTurns, 0)
+  assert.equal(resolveDcpConfig({ purgeErrorTurns: 6 }).purgeErrorTurns, 6)
+  assert.throws(() => resolveDcpConfig({ purgeErrorTurns: -1 }), /purgeErrorTurns must be a non-negative integer/)
+  assert.throws(() => resolveDcpConfig({ purgeErrorTurns: 1.5 }), /purgeErrorTurns must be a non-negative integer/)
+  assert.deepEqual(resolveDcpConfig({ protectedFilePatterns: ['*.env', '**/AGENTS.md'] }).protectedFilePatterns, ['*.env', '**/AGENTS.md'])
+  assert.throws(() => resolveDcpConfig({ protectedFilePatterns: '*.env' }), /protectedFilePatterns must be an array of non-empty strings/)
+  assert.throws(() => resolveDcpConfig({ protectedFilePatterns: [''] }), /protectedFilePatterns must be an array of non-empty strings/)
 })
 
 test('resolveDcpConfig validates types', () => {
@@ -60,7 +75,7 @@ test('resolveDcpConfig defaults roundInterval and notice to off, and validates b
 
 test('runtime settable keys are a closed documented set', () => {
   assert.deepEqual(Object.keys(RUNTIME_SETTABLE).sort(), [
-    'dedup', 'language', 'maxItemChars', 'maxItems', 'maxSummaryTokens', 'modelSwitchMinTokens', 'notice', 'onModelSwitch', 'purgeErrors', 'roundInterval', 'thresholdRatio', 'tokenEstimate',
+    'dedup', 'headroomTokens', 'language', 'maxItemChars', 'maxItems', 'maxSummaryTokens', 'modelSwitchMinTokens', 'notice', 'onModelSwitch', 'pruneBeforeCompact', 'purgeErrorTurns', 'purgeErrors', 'retainRatio', 'retainTokens', 'roundInterval', 'thresholdRatio', 'tokenEstimate',
   ])
 })
 
@@ -76,24 +91,38 @@ test('protectedTools keeps the explicit-empty semantics and shares one default c
   assert.deepEqual(resolveDcpConfig({ protectedTools: ['write'] }).protectedTools, ['write'])
 })
 
-test('the plugin schema carries the protectedTools default (#1)', () => {
+test('the plugin schema carries the protectedTools default as volatile (#1)', () => {
   // The host materializes declared-but-default-less schema fields as []:
   // with the schema default in place, an unset config materializes to the
   // documented default instead, and an explicit [] still stays [].
   const materialized = /** @type {any} */ (DcpEngine.Config({}))
-  assert.deepEqual(materialized.protectedTools, ['write', 'edit', 'apply_patch'])
+  assert.equal(typeof materialized.protectedTools?.get, 'function', 'protectedTools is a volatile reference')
+  assert.deepEqual(materialized.protectedTools.get(), ['write', 'edit', 'apply_patch'])
   const explicitEmpty = /** @type {any} */ (DcpEngine.Config({ protectedTools: [] }))
-  assert.deepEqual(explicitEmpty.protectedTools, [])
+  assert.deepEqual(explicitEmpty.protectedTools.get(), [])
 })
 
-test('the plugin schema materializes the notice default and keeps explicit true', () => {
+test('the plugin schema materializes the notice default as volatile and keeps explicit true', () => {
   // Same seam as #1: a declared-but-default-less z.boolean() is materialized
   // by the host as undefined, so the effective default came from the resolver.
-  // With .default(NOTICE_DEFAULT) the materialized value IS the documented
-  // default, and an explicit notice: true still opts in.
+  // With .default(NOTICE_DEFAULT).volatile() the materialized value IS the
+  // documented default, and an explicit notice: true still opts in.
   const empty = /** @type {any} */ (DcpEngine.Config({}))
-  assert.equal(empty.notice, NOTICE_DEFAULT)
+  assert.equal(typeof empty.notice?.get, 'function', 'notice is a volatile reference')
+  assert.equal(empty.notice.get(), NOTICE_DEFAULT)
   assert.equal(Object.prototype.hasOwnProperty.call(empty, 'notice'), true, 'notice key is materialized')
   const optedIn = /** @type {any} */ (DcpEngine.Config({ notice: true }))
-  assert.equal(optedIn.notice, true)
+  assert.equal(optedIn.notice.get(), true)
+})
+
+test('splitConfig unwraps volatile reference boxes cleanly', () => {
+  const box = (v) => ({ get: () => v })
+  const { basic, dcp } = splitConfig({
+    thresholdRatio: box(0.65),
+    headroomTokens: box(32768),
+    dedup: box(false),
+    protectedFilePatterns: box(['*.env']),
+  })
+  assert.deepEqual(basic, { thresholdRatio: 0.65, headroomTokens: 32768 })
+  assert.deepEqual(dcp, { dedup: false, protectedFilePatterns: ['*.env'] })
 })

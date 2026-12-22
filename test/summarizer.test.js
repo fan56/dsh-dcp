@@ -341,3 +341,103 @@ test('extractFacts ignores dsh-dcp notice rows; noticeText stays bounded-shape',
   assert.ok(zh.includes('已压缩') && zh.includes('round'))
   assert.equal(noticeText('zh', 1, 2), 'dcp: 已压缩 1 条历史（约 2 tokens，auto）')
 })
+
+test('canonical tool signatures dedup calls with reordered JSON keys and null fields', () => {
+  const msgs = [
+    assistant([toolCall('c1', 'fs.read', { file_path: '/app/a.ts', offset: 1, limit: null })]),
+    toolResult('c1', ['content']),
+    assistant([toolCall('c2', 'fs.read', { offset: 1, file_path: '/app/a.ts' })]),
+    toolResult('c2', ['content']),
+  ]
+  const facts = extractFacts(msgs)
+  assert.equal(facts.dupCounts.size, 1)
+  const only = [...facts.dupCounts.values()][0]
+  assert.equal(only.count, 2)
+})
+
+test('extractFacts extracts multi-file paths from apply_patch and multiedit', () => {
+  const msgs = [
+    assistant([
+      toolCall('p1', 'apply_patch', {
+        patchText: '*** Begin Patch\n*** Update File: src/a.ts\n*** Add File: src/b.ts\n*** End Patch',
+      }),
+      toolCall('p2', 'multiedit', {
+        edits: [{ filePath: 'src/c.ts' }, { filePath: 'src/d.ts' }],
+      }),
+    ]),
+  ]
+  const facts = extractFacts(msgs)
+  for (const p of ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts']) {
+    assert.ok(facts.files.has(p), `expected ${p} in facts.files`)
+  }
+})
+
+test('composeSummary carries unfinished Pending Jobs and drops checked-off items', () => {
+  const prior = checkpoint(
+    '<compacted-summary>\n## Pending Jobs\n- keep me\n- finish me\n</compacted-summary>',
+  )
+  const msgs = [
+    prior,
+    assistant([{ type: 'text', text: '- [x] finish me\n- [ ] new task' }]),
+  ]
+  const text = composeSummary(extractFacts(msgs), dcp)
+  const todoSection = text.split('## Pending Jobs')[1].split('##')[0]
+  assert.ok(todoSection.includes('keep me'))
+  assert.ok(todoSection.includes('new task'))
+  assert.ok(!todoSection.includes('finish me'))
+})
+
+test('composeSummary sorts protected and written files before read-only files', () => {
+  const msgs = [
+    assistant([
+      toolCall('r1', 'fs.read', { file_path: 'docs/readme.md' }),
+      toolCall('w1', 'fs.edit', { file_path: 'src/core.ts' }),
+      toolCall('r2', 'fs.read', { file_path: 'AGENTS.md' }),
+    ]),
+  ]
+  const text = composeSummary(extractFacts(msgs), { ...dcp, maxItems: 2, protectedFilePatterns: ['AGENTS.md'] })
+  const filesSection = text.split('## Files and Code')[1].split('##')[0]
+  assert.ok(filesSection.indexOf('AGENTS.md') < filesSection.indexOf('src/core.ts'))
+  assert.ok(!filesSection.includes('docs/readme.md'))
+})
+
+test('isError extraction picks matching error line over banner lines', () => {
+  const msgs = [
+    assistant([toolCall('b1', 'bash', { command: 'npm test' })]),
+    toolResult('b1', ['> pkg@1.0.0 test\n> node --test\nAssertionError: FAILED expected 1 == 2'], true),
+  ]
+  const facts = extractFacts(msgs)
+  assert.equal(facts.errors.length, 1)
+  assert.ok(facts.errors[0].includes('FAILED'))
+  assert.ok(!facts.errors[0].includes('pkg@1.0.0'))
+})
+
+test('composeSummary surfaces up to 3 recent distinct commands in Critical Context', () => {
+  const msgs = [
+    assistant([toolCall('c1', 'bash', { command: 'git status' })]),
+    assistant([toolCall('c2', 'bash', { command: 'npm test' })]),
+    assistant([toolCall('c3', 'bash', { command: 'npm test' })]),
+    assistant([toolCall('c4', 'bash', { command: 'npm run check' })]),
+  ]
+  const text = composeSummary(extractFacts(msgs), dcp)
+  assert.ok(text.includes('Recent commands: git status | npm test | npm run check'))
+})
+
+test('CJK hard-truncation stays within targetTokens without splitting surrogate pairs', () => {
+  const msgs = Array.from({ length: 60 }, (_, i) =>
+    user(`任务${i}：修复中文摘要预算截断与 emoji 🚀 边界问题`),
+  )
+  const tight = { ...dcp, language: 'zh', tokenEstimate: 'cjk', maxSummaryTokens: 60 }
+  const result = summarizeDeterministically({ messages: msgs }, tight)
+  const summary = result.summary[0].text
+  assert.ok(estimateTextTokens(summary, 'cjk') <= 60)
+  // Verify no lone surrogates remain
+  for (let i = 0; i < summary.length; i += 1) {
+    const code = summary.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = summary.charCodeAt(i + 1)
+      assert.ok(next >= 0xdc00 && next <= 0xdfff, 'no dangling high surrogate')
+      i += 1
+    }
+  }
+})

@@ -200,3 +200,107 @@ test('/dcp compact maps results and classified failures', async () => {
   assert.equal(cancelled.kind, 'error')
   assert.ok(cancelled.text.includes('cancelled'))
 })
+
+test('/dcp context reports token breakdown and reclaimable prune savings', async () => {
+  const big = 'x'.repeat(600)
+  const events = new Map([
+    [1, { type: 'user/message', data: { message: { role: 'user', content: [{ type: 'text', text: 'check file' }] } } }],
+    [2, { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c1', name: 'fs.read', arguments: '{"path":"a.ts"}' }] } } }],
+    [3, { type: 'tool/result', data: { message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: big }] } } }],
+    [4, { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c2', name: 'fs.read', arguments: '{"path":"a.ts"}' }] } } }],
+    [5, { type: 'tool/result', data: { message: { role: 'tool', toolCallId: 'c2', content: [{ type: 'text', text: big }] } } }],
+  ])
+  const session = {
+    surface: { nodes: [1, 2, 3, 4, 5] },
+    eventAt: (seq) => events.get(seq),
+    deriveEventMessage: (ev) => ev.data.message,
+    requestHeader: () => ({ config: { provider: 'openai', model: 'gpt-x' } }),
+  }
+  const engine = { ...mockEngine(), roundsOf: () => 2 }
+  const res = await executeDcp(identityCtx(), invocation('context', { agent: { session } }), engine, '1.2.3')
+  assert.equal(res.kind, 'success')
+  assert.ok(res.text.includes('route=openai/gpt-x'))
+  assert.ok(res.text.includes('5 nodes'))
+  assert.ok(res.text.includes('1 duplicate'))
+  assert.ok(res.text.includes('rounds since compaction: 2 / 50'))
+})
+
+test('/dcp prune runs engine.pruneNow and handles empty/busy results', async () => {
+  const engine = {
+    ...mockEngine(),
+    pruneNow: async () => ({ prunedCount: 3, dupPruned: 2, errorPruned: 1, tokensSaved: 450 }),
+  }
+  const res = await executeDcp(identityCtx(), invocation('prune'), engine, '1.2.3')
+  assert.equal(res.kind, 'success')
+  assert.ok(res.text.includes('Pruned 3 tool results'))
+  assert.ok(res.text.includes('2 duplicate, 1 stale error'))
+  assert.ok(res.text.includes('450 tokens reclaimed'))
+
+  engine.pruneNow = async () => ({ prunedCount: 0, dupPruned: 0, errorPruned: 0, tokensSaved: 0 })
+  const empty = await executeDcp(identityCtx(), invocation('prune'), engine, '1.2.3')
+  assert.equal(empty.kind, 'success')
+  assert.ok(empty.text.includes('Nothing to prune'))
+
+  engine.pruneNow = async () => { throw new ManualCompactionError('busy', 'busy') }
+  const busy = await executeDcp(identityCtx(), invocation('prune'), engine, '1.2.3')
+  assert.equal(busy.kind, 'error')
+  assert.ok(busy.text.includes('not idle'))
+})
+
+test('/dcp set adjusts pruneBeforeCompact, purgeErrorTurns, headroomTokens, retainRatio, retainTokens', async () => {
+  const engine = mockEngine()
+  assert.equal((await executeDcp(identityCtx(), invocation('set pruneBeforeCompact off'), engine, 'v')).kind, 'success')
+  assert.equal(engine.dcp.pruneBeforeCompact, false)
+  assert.equal((await executeDcp(identityCtx(), invocation('set purgeErrorTurns 6'), engine, 'v')).kind, 'success')
+  assert.equal(engine.dcp.purgeErrorTurns, 6)
+  assert.equal((await executeDcp(identityCtx(), invocation('set headroomTokens 16384'), engine, 'v')).kind, 'success')
+  assert.equal(/** @type {any} */ (engine.config).headroomTokens, 16384)
+  assert.equal((await executeDcp(identityCtx(), invocation('set retainRatio 0.25'), engine, 'v')).kind, 'success')
+  assert.equal(engine.config.retainRatio, 0.25)
+  const badRetain = await executeDcp(identityCtx(), invocation('set retainRatio 0.9'), engine, 'v')
+  assert.equal(badRetain.kind, 'error')
+  assert.ok(badRetain.text.includes('below thresholdRatio'))
+  assert.equal((await executeDcp(identityCtx(), invocation('set retainTokens 4096'), engine, 'v')).kind, 'success')
+  assert.equal(/** @type {any} */ (engine.config).retainTokens, 4096)
+})
+
+test('/dcp supports Chinese subcommands, Chinese boolean values, and localized output', async () => {
+  const engine = {
+    ...mockEngine(),
+    dcp: { ...mockEngine().dcp, language: 'zh' },
+    roundsOf: () => 3,
+    pruneNow: async () => ({ prunedCount: 2, dupPruned: 1, errorPruned: 1, tokensSaved: 300 }),
+  }
+  const help = await executeDcp(identityCtx(), invocation('帮助'), engine, '1.2.3')
+  assert.equal(help.kind, 'success')
+  assert.ok(help.text.includes('用法：'))
+  assert.ok(help.text.includes('剪枝'))
+
+  const status = await executeDcp(identityCtx(), invocation('状态'), engine, '1.2.3')
+  assert.equal(status.kind, 'success')
+  assert.ok(status.text.includes('确定性压缩后端'))
+  assert.ok(status.text.includes('统计：'))
+
+  const prune = await executeDcp(identityCtx(), invocation('剪枝'), engine, '1.2.3')
+  assert.equal(prune.kind, 'success')
+  assert.ok(prune.text.includes('已剪枝 2 条工具结果'))
+
+  const setOff = await executeDcp(identityCtx(), invocation('设置 dedup 关'), engine, '1.2.3')
+  assert.equal(setOff.kind, 'success')
+  assert.equal(engine.dcp.dedup, false)
+  assert.ok(setOff.text.includes('仅当前会话'))
+
+  const setOn = await executeDcp(identityCtx(), invocation('设置 dedup 开启'), engine, '1.2.3')
+  assert.equal(setOn.kind, 'success')
+  assert.equal(engine.dcp.dedup, true)
+
+  const unknown = await executeDcp(identityCtx(), invocation('无效命令'), engine, '1.2.3')
+  assert.equal(unknown.kind, 'error')
+  assert.ok(unknown.text.includes('未知子命令'))
+
+  // Even when engine language is 'en', typing a Chinese subcommand replies in Chinese.
+  const enEngine = mockEngine()
+  const zhHelpOnEn = await executeDcp(identityCtx(), invocation('帮助'), enEngine, '1.2.3')
+  assert.equal(zhHelpOnEn.kind, 'success')
+  assert.ok(zhHelpOnEn.text.includes('用法：'))
+})

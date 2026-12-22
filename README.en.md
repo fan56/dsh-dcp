@@ -23,7 +23,9 @@
 - **CJK-friendly.** User text, paths, commands and errors are kept verbatim, not re-transcribed into English; tokens are priced at real CJK density, so Chinese sessions are not starved of budget.
 - **Inherits all official safety.** Pressure triggers, retained tail, transaction locks and tool-pairing boundaries are dsh's own machinery, and the checkpoint format stays mutually compatible with the stock backend.
 - **Five automatic triggers.** Pressure, overflow recovery, round interval, model switch, manual — pressure/overflow are inherited; round interval and model switch are new in this plugin; subagent sessions count and fire independently.
-- **One `/dcp` command.** Bare `/dcp` compacts now, `/dcp status` shows stats and tokens saved, `/dcp set` tunes twelve knobs for the session.
+- **One `/dcp` command (English & Chinese).** Bare `/dcp` compacts now; supports `compact|压缩`, `prune|剪枝`, `context|上下文`, `status|状态`, `help|帮助`, and `set|设置 <key> <value>` (seventeen knobs, Chinese boolean aliases included). Replies in Chinese when `language: zh` or when a Chinese subcommand is used.
+- **Web & Desktop config page (sidebar entry).** Accessible directly from the left sidebar (**DCP** / **DCP 压缩**) as well as **Plugins → dsh-dcp** to view live stats, apply one-click presets, and edit trigger/pruning/density/protection settings with instant volatile hot-reload — no restart required.
+- **Zero-LLM pre-compaction pruning.** On pressure/overflow, duplicate tool outputs and stale verbose errors are pruned first (respecting `protectedTools` and `protectedFilePatterns`); if pressure drops below threshold, full summarization is skipped altogether.
 - **Ask the agent instead.** The bundled `dsh-dcp-config` skill loads automatically when you ask the agent to tune compaction, with an interactive tuning wizard.
 
 ## Effects
@@ -95,7 +97,7 @@ It works right after install (defaults are usable) — compaction happens automa
 ## More details
 
 - **Full config table, `/dcp` command reference, trigger mechanics, uninstall and known boundaries** — [English](docs/configuration.en.md) · [简体中文](docs/configuration.md)
-- **No semantic summarization**: dsh-dcp preserves facts that appeared; it does not "understand" code. For deep semantic checkpoints, keep the stock `compaction-basic`. Tool-result pruning, `/compact` and checkpoint cards already ship with dsh and are deliberately not re-implemented.
+- **No semantic summarization**: dsh-dcp preserves facts that appeared; it does not "understand" code. For deep semantic checkpoints, keep the stock `compaction-basic`. `/compact`, checkpoint cards, and basic size-based tool-result truncation remain host-owned; dsh-dcp adds zero-LLM duplicate and stale-error surface pruning.
 
 <div align="center">
   <h3>Found it useful? <a href="https://github.com/fan56/dsh-dcp/stargazers">Give it a Star on GitHub</a><br>Follow the author on <a href="https://xhslink.cn/o/Qf1iWPJZiM">Xiaohongshu</a></h3>
