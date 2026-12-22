@@ -5,8 +5,8 @@
  * - `main` keyed `dsh-dcp` (panel rendered after selecting the sidebar entry)
  * - `sidebar.panellist` id `dsh-dcp` (navigation row)
  *
- * The Plugins page slots (`plugins.bundle.config` / `plugins.row.config`) are
- * intentionally not registered, so configuration is not exposed on the plugin page.
+ * The plugin-page slots (`plugins.bundle.config` / `plugins.row.config`) are
+ * intentionally not registered, so configuration is not exposed on the plugin detail page.
  *
  * The page is split into three tabs (status / compaction strategy / protection &
  * advanced) with a shared sticky save bar. All editable keys are `.volatile()` on

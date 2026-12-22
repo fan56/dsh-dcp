@@ -335,29 +335,70 @@ try {
     } else {
       const pluginsProbeExpr = `(async () => {
         const labelOf = (el) => (el.getAttribute('aria-label') || el.textContent || '').trim()
-        const buttons = [...document.querySelectorAll('button, [role="button"], a')]
-        const pluginsRow = buttons.find((el) => /^(Plugins|插件)(\\s|$)/i.test(labelOf(el)))
-        if (!pluginsRow) return { navigated: false, reason: 'plugins row not found', sample: buttons.slice(0, 30).map(labelOf).filter(Boolean) }
-        pluginsRow.click()
-        await new Promise((r) => setTimeout(r, 800))
-        const dcpRow = [...document.querySelectorAll('button, [role="button"], a, [role="listitem"]')]
-          .find((el) => /dsh-dcp/i.test(labelOf(el)))
-        if (dcpRow) {
-          dcpRow.click()
-          await new Promise((r) => setTimeout(r, 800))
+        const buttons = () => [...document.querySelectorAll('button, [role="button"], a')]
+        const waitFor = async (predicate, timeoutMs) => {
+          const deadline = Date.now() + timeoutMs
+          while (Date.now() < deadline) {
+            const value = predicate()
+            if (value) return value
+            await new Promise((r) => setTimeout(r, 100))
+          }
+          return null
         }
+        const pluginsRow = buttons().find((el) => /^(Plugins|插件)(\\s|$)/i.test(labelOf(el)))
+        if (!pluginsRow) {
+          return { ok: false, step: 'open-plugins', reason: 'Plugins sidebar entry not found', sample: buttons().slice(0, 30).map(labelOf).filter(Boolean) }
+        }
+        pluginsRow.click()
+        const pluginPanel = await waitFor(() => document.querySelector('[data-plugin-panel]'), 15000)
+        if (!pluginPanel) {
+          return { ok: false, step: 'open-plugins', reason: 'Plugins panel did not render [data-plugin-panel] after clicking the sidebar entry', sample: buttons().slice(0, 30).map(labelOf).filter(Boolean) }
+        }
+        const card = await waitFor(() => [...document.querySelectorAll('[data-plugin-package]')]
+          .find((el) => /dsh-dcp/i.test(el.getAttribute('data-plugin-package') || '')), 15000)
+        if (!card) {
+          return { ok: false, step: 'find-package', reason: 'dsh-dcp package card not found in the Plugins panel', packages: [...document.querySelectorAll('[data-plugin-package]')].map((el) => el.getAttribute('data-plugin-package')) }
+        }
+        const openButton = card.querySelector('button') || card
+        openButton.click()
+        const detail = await waitFor(() => [...document.querySelectorAll('[data-plugin-detail]')]
+          .find((el) => /dsh-dcp/i.test(el.getAttribute('data-plugin-detail') || '')
+            && el.querySelector('[data-plugin-name]')
+            && /dsh-dcp/i.test((el.querySelector('[data-plugin-name]').textContent || '').trim())), 15000)
+        if (!detail) {
+          return { ok: false, step: 'open-detail', reason: 'dsh-dcp package detail did not render [data-plugin-detail] with its package name', details: [...document.querySelectorAll('[data-plugin-detail]')].map((el) => el.getAttribute('data-plugin-detail')) }
+        }
+        const configPage = document.querySelector('[data-dcp-config-page]')
+        const hostConfig = document.querySelector('[data-plugin-config]')
         return {
+          ok: !configPage && !hostConfig,
+          step: 'assert',
           navigated: true,
-          clickedDcpRow: Boolean(dcpRow),
-          hasConfigPage: Boolean(document.querySelector('[data-dcp-config-page]')),
+          packageName: card.getAttribute('data-plugin-package'),
+          detailName: (detail.querySelector('[data-plugin-name]').textContent || '').trim(),
+          hasConfigPage: Boolean(configPage),
+          hasHostConfig: Boolean(hostConfig),
         }
       })()`
       const pluginsProbeRes = await cdp.call('Runtime.evaluate', { expression: pluginsProbeExpr, awaitPromise: true, returnByValue: true })
       const pluginsProbe = pluginsProbeRes?.result?.value
-      if (pluginsProbe?.navigated && pluginsProbe.hasConfigPage) {
-        fail('Plugins page must not render [data-dcp-config-page]', JSON.stringify(pluginsProbe, null, 2))
+      if (!pluginsProbe) {
+        fail(
+          'Plugins probe did not return a result',
+          JSON.stringify({ pluginsProbeRes, exceptions: cdp.exceptions, dshErrTail: dshErr.slice(-800) }, null, 2),
+        )
+      } else if (!pluginsProbe.ok && pluginsProbe.step !== 'assert') {
+        fail(
+          `Plugins probe failed at step "${pluginsProbe.step}": ${pluginsProbe.reason}`,
+          JSON.stringify({ pluginsProbe, exceptions: cdp.exceptions, dshErrTail: dshErr.slice(-800) }, null, 2),
+        )
+      } else if (pluginsProbe.hasConfigPage || pluginsProbe.hasHostConfig) {
+        fail(
+          'Plugins package detail must not render config surfaces ([data-dcp-config-page] / [data-plugin-config])',
+          JSON.stringify(pluginsProbe, null, 2),
+        )
       } else {
-        console.log(`smoke-web-ui: OK (url=${webUrl}, stats=${lastProbe.hasStats}, persisted roundInterval=35, pluginsPageChecked=${Boolean(pluginsProbe?.navigated)}, pluginsProbe=${JSON.stringify(pluginsProbe)})`)
+        console.log(`smoke-web-ui: OK (url=${webUrl}, stats=${lastProbe.hasStats}, persisted roundInterval=35, pluginsPageChecked=true, pluginsProbe=${JSON.stringify(pluginsProbe)})`)
       }
     }
   }

@@ -49,11 +49,14 @@ function createTestRuntime() {
     }
     if (typeof node !== 'object' || !node.type) return
     const ref = node.props && node.props.ref
+    const handle = {
+      node,
+      focus: () => { focusedNode = node },
+    }
     if (ref && typeof ref === 'object') {
-      ref.current = {
-        node,
-        focus: () => { focusedNode = node },
-      }
+      ref.current = handle
+    } else if (typeof ref === 'function') {
+      ref(handle)
     }
     if (Array.isArray(node.children)) {
       for (const child of node.children) attachRefs(child)
@@ -111,6 +114,11 @@ function createTestRuntime() {
       return tree
     },
     focused: () => focusedNode,
+    reset() {
+      slots.length = 0
+      cursor = 0
+      focusedNode = null
+    },
   }
 }
 
@@ -166,6 +174,7 @@ function flush() {
 /** @param {{ connection?: any, state?: any, locale?: string, mutate?: (ops: any, revision: any) => any }} [options] */
 function mountPage(options = {}) {
   const connection = options.connection
+  const hasState = Object.prototype.hasOwnProperty.call(options, 'state')
   const state = options.state
   const locale = options.locale === 'en' ? 'en' : 'zh'
   const rt = createTestRuntime()
@@ -174,12 +183,14 @@ function mountPage(options = {}) {
   const t = (key) => dictionaries[locale][key] ?? key
   const props = {
     t,
-    state: state ?? {
-      status: 'ready',
-      value: { thresholdRatio: 0.7, language: 'zh' },
-      revision: 1,
-      writable: true,
-    },
+    state: hasState
+      ? state
+      : {
+        status: 'ready',
+        value: { thresholdRatio: 0.7, language: 'zh' },
+        revision: 1,
+        writable: true,
+      },
     mutate: options.mutate ?? (async () => true),
     connection,
   }
@@ -205,6 +216,61 @@ function rpcController() {
     },
   }
   return { connection, calls }
+}
+
+function byTestId(tree, id) {
+  return findOne(tree, (n) => n.props && n.props['data-testid'] === id)
+}
+
+function fieldInput(tree, key) {
+  return findOne(tree, (n) => n.props && n.props['data-field'] === key)
+}
+
+function saveStatusNode(tree) {
+  return findOne(tree, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-save-status'))
+}
+
+function segButton(tree, fieldKey, value) {
+  const row = findOne(tree, (n) => n.props && n.props['data-field-row'] === fieldKey)
+  assert.ok(row, `${fieldKey} row must render`)
+  return findOne(row, (n) => n.props && n.props['data-value'] === value)
+}
+
+function mountTagEditor(options = {}) {
+  const rt = createTestRuntime()
+  const { mod } = loadClientModule(rt.React)
+  const { DcpConfigPage, dictionaries } = mod.__test
+  const t = (key) => dictionaries.zh[key] ?? key
+  const throwaway = rt.render(DcpConfigPage, {
+    t,
+    state: { status: 'ready', value: {}, revision: 1, writable: true },
+    mutate: async () => true,
+    connection: null,
+  })
+  const tagNode = findOne(throwaway, (n) => typeof n.type === 'function' && n.props && n.props.fieldKey === 'protectedTools')
+  assert.ok(tagNode, 'DcpConfigPage must render a TagEditor for protectedTools')
+  const TagEditor = tagNode.type
+  rt.reset()
+  let values = options.values ?? ['write', 'edit', 'apply_patch']
+  const changes = []
+  const props = {
+    fieldKey: options.fieldKey ?? 'protectedTools',
+    placeholder: 'placeholder',
+    disabled: Boolean(options.disabled),
+    t,
+    onChange: (next) => {
+      changes.push(next)
+      values = next
+    },
+  }
+  return {
+    rt,
+    t,
+    changes,
+    fieldKey: props.fieldKey,
+    get values() { return values },
+    render: () => rt.render(TagEditor, { ...props, values }),
+  }
 }
 
 test('client/index.js registers main panel and sidebar entry only', () => {
@@ -246,7 +312,7 @@ test('client/index.js registers main panel and sidebar entry only', () => {
     ['main', 'dsh-dcp'],
     ['sidebar.panellist', 'dsh-dcp'],
   ])
-  // Regression guard: configuration must not be exposed on the Plugins page.
+  // Regression guard: configuration must not be exposed on the plugin page.
   assert.ok(!registered.some(([name]) => name === 'plugins.bundle.config' || name === 'plugins.row.config'))
   const sidebarEntry = regs.find((r) => r.opts.name === 'sidebar.panellist')
   assert.equal(sidebarEntry.opts.label(), 'DCP')
@@ -354,30 +420,62 @@ test('tab switching and keyboard navigation update panels and selection', () => 
   const statusPanel = () => findOne(tree, (n) => n.props && n.props.id === 'dsh-dcp-panel-status')
   const strategyPanel = () => findOne(tree, (n) => n.props && n.props.id === 'dsh-dcp-panel-strategy')
   const protectPanel = () => findOne(tree, (n) => n.props && n.props.id === 'dsh-dcp-panel-protect')
+  const tabNode = (key) => findOne(tree, (n) => n.props && n.props.role === 'tab' && n.props.id === `dsh-dcp-tab-${key}`)
   assert.equal(statusPanel().props.hidden, undefined)
   assert.equal(strategyPanel().props.hidden, true)
   assert.equal(protectPanel().props.hidden, true)
 
-  const strategyTab = findOne(tree, (n) => n.props && n.props.role === 'tab' && n.props.id === 'dsh-dcp-tab-strategy')
+  const strategyTab = tabNode('strategy')
   strategyTab.props.onClick()
   tree = render()
   assert.equal(statusPanel().props.hidden, true)
   assert.equal(strategyPanel().props.hidden, undefined)
 
-  const activeTab = findOne(tree, (n) => n.props && n.props.role === 'tab' && n.props.id === 'dsh-dcp-tab-strategy')
   let prevented = false
-  activeTab.props.onKeyDown({ key: 'ArrowRight', preventDefault: () => { prevented = true } })
-  tree = render()
+  const strategyBefore = tabNode('strategy')
+  const protectBefore = tabNode('protect')
+  strategyBefore.props.onKeyDown({ key: 'ArrowRight', preventDefault: () => { prevented = true } })
   assert.ok(prevented)
+  assert.equal(rt.focused(), protectBefore, 'ArrowRight moves focus to the next tab')
+  tree = render()
   assert.equal(protectPanel().props.hidden, undefined)
-  assert.equal(findOne(tree, (n) => n.props && n.props.id === 'dsh-dcp-tab-protect').props['aria-selected'], 'true')
+  assert.equal(tabNode('protect').props['aria-selected'], 'true')
 
-  const protectTab = findOne(tree, (n) => n.props && n.props.role === 'tab' && n.props.id === 'dsh-dcp-tab-protect')
-  protectTab.props.onKeyDown({ key: 'Home', preventDefault: () => {} })
+  // ArrowLeft moves back to the previous tab and focuses it.
+  const protectBeforeLeft = tabNode('protect')
+  const strategyBeforeLeft = tabNode('strategy')
+  protectBeforeLeft.props.onKeyDown({ key: 'ArrowLeft', preventDefault: () => {} })
+  assert.equal(rt.focused(), strategyBeforeLeft, 'ArrowLeft moves focus to the previous tab')
+  tree = render()
+  assert.equal(strategyPanel().props.hidden, undefined)
+  assert.equal(tabNode('strategy').props['aria-selected'], 'true')
+
+  // End jumps to the last tab and focuses it.
+  const strategyBeforeEnd = tabNode('strategy')
+  const protectBeforeEnd = tabNode('protect')
+  strategyBeforeEnd.props.onKeyDown({ key: 'End', preventDefault: () => {} })
+  assert.equal(rt.focused(), protectBeforeEnd, 'End moves focus to the last tab')
+  tree = render()
+  assert.equal(protectPanel().props.hidden, undefined)
+  assert.equal(tabNode('protect').props['aria-selected'], 'true')
+
+  // Home jumps to the first tab and focuses it.
+  const protectBeforeHome = tabNode('protect')
+  const statusBeforeHome = tabNode('status')
+  protectBeforeHome.props.onKeyDown({ key: 'Home', preventDefault: () => {} })
+  assert.equal(rt.focused(), statusBeforeHome, 'Home moves focus to the first tab')
   tree = render()
   assert.equal(statusPanel().props.hidden, undefined)
-  assert.equal(findOne(tree, (n) => n.props && n.props.id === 'dsh-dcp-tab-status').props['aria-selected'], 'true')
-  assert.ok(rt)
+  assert.equal(tabNode('status').props['aria-selected'], 'true')
+
+  // ArrowLeft from the first tab wraps to the last tab and focuses it.
+  const statusBeforeWrap = tabNode('status')
+  const protectBeforeWrap = tabNode('protect')
+  statusBeforeWrap.props.onKeyDown({ key: 'ArrowLeft', preventDefault: () => {} })
+  assert.equal(rt.focused(), protectBeforeWrap, 'ArrowLeft wraps focus to the last tab')
+  tree = render()
+  assert.equal(protectPanel().props.hidden, undefined)
+  assert.equal(tabNode('protect').props['aria-selected'], 'true')
 })
 
 test('advanced retry validation errors render inline with aria-invalid and visible feedback', () => {
@@ -979,4 +1077,461 @@ test('missing props do not throw', () => {
   assert.doesNotThrow(() => DcpConfigPage({ t, state: {}, mutate: undefined, connection: undefined }))
   assert.doesNotThrow(() => DcpSidebarPanel({}))
   assert.doesNotThrow(() => DcpSidebarPanel({ ctx: null, t }))
+})
+
+test('save submits the minimal ops diff with revision and reports feedback states', async () => {
+  // Success: only the edited key is submitted, revision is passed through, and the saving state is visible.
+  {
+    const calls = []
+    const { render } = mountPage({
+      connection: null,
+      state: { status: 'ready', value: { thresholdRatio: 0.7, language: 'zh' }, revision: 7, writable: true },
+      mutate: async (ops, revision) => {
+        calls.push({ ops, revision })
+        return true
+      },
+    })
+    let tree = render()
+    assert.equal(byTestId(tree, 'dcp-save').props.disabled, true)
+    assert.equal(saveStatusNode(tree).props['data-tone'], 'neutral')
+    fieldInput(tree, 'roundInterval').props.onChange({ target: { value: '35' } })
+    tree = render()
+    assert.equal(textOf(saveStatusNode(tree)), '有 1 项未保存更改')
+    const save = byTestId(tree, 'dcp-save')
+    assert.equal(save.props.disabled, false)
+    save.props.onClick()
+    tree = render()
+    assert.equal(calls.length, 1)
+    assert.equal(byTestId(tree, 'dcp-save').props.disabled, true)
+    assert.equal(textOf(byTestId(tree, 'dcp-save')), '保存中…')
+    assert.equal(byTestId(tree, 'dcp-discard').props.disabled, true)
+    await flush()
+    tree = render()
+    assert.deepEqual(calls[0].ops, [{ op: 'set', path: ['roundInterval'], value: 35 }])
+    assert.equal(calls[0].revision, 7)
+    assert.equal(saveStatusNode(tree).props['data-tone'], 'ok')
+    assert.equal(textOf(saveStatusNode(tree)), '已保存，立即生效，无需重启。')
+    assert.equal(textOf(byTestId(tree, 'dcp-save')), '保存配置')
+  }
+
+  // Multiple edits produce one minimal diff including array sets, in DEFAULTS key order.
+  {
+    const calls = []
+    const { render } = mountPage({
+      connection: null,
+      state: { status: 'ready', value: { thresholdRatio: 0.7, language: 'zh' }, revision: 2, writable: true },
+      mutate: async (ops, revision) => {
+        calls.push({ ops, revision })
+        return true
+      },
+    })
+    let tree = render()
+    fieldInput(tree, 'roundInterval').props.onChange({ target: { value: '35' } })
+    tree = render()
+    byTestId(tree, 'dcp-switch-dedup').props.onClick()
+    tree = render()
+    const tagNode = findOne(tree, (n) => typeof n.type === 'function' && n.props && n.props.fieldKey === 'protectedTools')
+    assert.ok(tagNode)
+    tagNode.props.onChange(['write'])
+    tree = render()
+    byTestId(tree, 'dcp-save').props.onClick()
+    await flush()
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].revision, 2)
+    assert.deepEqual(calls[0].ops, [
+      { op: 'set', path: ['dedup'], value: false },
+      { op: 'set', path: ['protectedTools'], value: ['write'] },
+      { op: 'set', path: ['roundInterval'], value: 35 },
+    ])
+  }
+
+  // Clearing retainTokens submits an unset op.
+  {
+    const calls = []
+    const { render } = mountPage({
+      connection: null,
+      state: { status: 'ready', value: { thresholdRatio: 0.7, language: 'zh', retainTokens: 4096 }, revision: 9, writable: true },
+      mutate: async (ops, revision) => {
+        calls.push({ ops, revision })
+        return true
+      },
+    })
+    let tree = render()
+    assert.equal(fieldInput(tree, 'retainTokens').props.value, '4096')
+    fieldInput(tree, 'retainTokens').props.onChange({ target: { value: '' } })
+    tree = render()
+    byTestId(tree, 'dcp-save').props.onClick()
+    await flush()
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].revision, 9)
+    assert.deepEqual(calls[0].ops, [{ op: 'unset', path: ['retainTokens'] }])
+  }
+
+  // mutate returning false reports the localized failure.
+  {
+    const { render } = mountPage({ connection: null, mutate: async () => false })
+    let tree = render()
+    fieldInput(tree, 'roundInterval').props.onChange({ target: { value: '35' } })
+    tree = render()
+    byTestId(tree, 'dcp-save').props.onClick()
+    await flush()
+    tree = render()
+    assert.equal(saveStatusNode(tree).props['data-tone'], 'err')
+    assert.equal(textOf(saveStatusNode(tree)), '保存失败，请检查配置权限或稍后重试。')
+    assert.equal(textOf(byTestId(tree, 'dcp-save')), '保存配置')
+    assert.equal(byTestId(tree, 'dcp-save').props.disabled, false)
+  }
+
+  // mutate throwing uses the exception message, falling back to saveFailed when empty.
+  {
+    const { render } = mountPage({
+      connection: null,
+      mutate: async () => { throw new Error('disk full') },
+    })
+    let tree = render()
+    fieldInput(tree, 'roundInterval').props.onChange({ target: { value: '35' } })
+    tree = render()
+    byTestId(tree, 'dcp-save').props.onClick()
+    await flush()
+    tree = render()
+    assert.equal(saveStatusNode(tree).props['data-tone'], 'err')
+    assert.equal(textOf(saveStatusNode(tree)), 'disk full')
+  }
+  {
+    const { render } = mountPage({
+      connection: null,
+      mutate: async () => { throw new Error('') },
+    })
+    let tree = render()
+    fieldInput(tree, 'roundInterval').props.onChange({ target: { value: '35' } })
+    tree = render()
+    byTestId(tree, 'dcp-save').props.onClick()
+    await flush()
+    tree = render()
+    assert.equal(saveStatusNode(tree).props['data-tone'], 'err')
+    assert.equal(textOf(saveStatusNode(tree)), '保存失败，请检查配置权限或稍后重试。')
+  }
+
+  // No mutate call when clean or when validation errors exist.
+  {
+    const calls = []
+    const { render } = mountPage({
+      connection: null,
+      mutate: async (...args) => {
+        calls.push(args)
+        return true
+      },
+    })
+    let tree = render()
+    assert.equal(byTestId(tree, 'dcp-save').props.disabled, true)
+    byTestId(tree, 'dcp-save').props.onClick()
+    await flush()
+    assert.equal(calls.length, 0, 'clean draft must not call mutate')
+    fieldInput(tree, 'roundInterval').props.onChange({ target: { value: '-1' } })
+    tree = render()
+    assert.equal(byTestId(tree, 'dcp-save').props.disabled, true)
+    byTestId(tree, 'dcp-save').props.onClick()
+    await flush()
+    tree = render()
+    assert.equal(calls.length, 0, 'invalid draft must not call mutate')
+    assert.equal(textOf(saveStatusNode(tree)), '请先修正上方标红的配置项。')
+  }
+})
+
+test('read-only and missing state disable every control and show the read-only status', () => {
+  const cases = [
+    { label: 'state.writable=false', state: { status: 'ready', value: { thresholdRatio: 0.7, language: 'zh' }, revision: 1, writable: false } },
+    { label: 'state missing (undefined)', state: undefined },
+    { label: 'state missing (null)', state: null },
+  ]
+  for (const { label, state } of cases) {
+    const { render } = mountPage({ connection: null, state })
+    let tree = render()
+    const status = saveStatusNode(tree)
+    assert.equal(status.props['data-tone'], 'neutral', label)
+    assert.equal(textOf(status), '当前配置为只读，无法从界面修改。', label)
+
+    const inputs = findAll(tree, (n) => n.type === 'input' && n.props && n.props['data-field'])
+    assert.ok(inputs.length >= 12, `${label}: inputs rendered`)
+    for (const input of inputs) {
+      assert.equal(input.props.disabled, true, `${label}: input ${input.props['data-field']} disabled`)
+    }
+    const ranges = findAll(tree, (n) => n.type === 'input' && n.props && n.props.type === 'range')
+    assert.equal(ranges.length, 1, label)
+    for (const range of ranges) assert.equal(range.props.disabled, true, `${label}: range disabled`)
+
+    const switches = findAll(tree, (n) => n.props && n.props.role === 'switch')
+    assert.equal(switches.length, 4, label)
+    for (const sw of switches) assert.equal(sw.props.disabled, true, `${label}: switch disabled`)
+
+    const segBtns = findAll(tree, (n) => n.type === 'button' && n.props && n.props['data-value'] !== undefined)
+    assert.ok(segBtns.length >= 7, `${label}: segmented buttons rendered`)
+    for (const btn of segBtns) assert.equal(btn.props.disabled, true, `${label}: seg ${btn.props['data-value']} disabled`)
+
+    const presets = findAll(tree, (n) => n.props && n.props['data-preset'])
+    assert.equal(presets.length, 3, label)
+    for (const preset of presets) assert.equal(preset.props.disabled, true, `${label}: preset ${preset.props['data-preset']} disabled`)
+
+    const tagEditors = findAll(tree, (n) => typeof n.type === 'function' && n.props && n.props.fieldKey)
+    assert.equal(tagEditors.length, 2, `${label}: tag editors rendered`)
+    for (const editor of tagEditors) assert.equal(editor.props.disabled, true, `${label}: ${editor.props.fieldKey} tag editor disabled`)
+
+    assert.equal(byTestId(tree, 'dcp-reset-defaults').props.disabled, true, `${label}: reset disabled`)
+    assert.equal(byTestId(tree, 'dcp-save').props.disabled, true, `${label}: save disabled`)
+    assert.equal(byTestId(tree, 'dcp-discard'), undefined, `${label}: no discard while clean`)
+
+    // Force a dirty draft to surface the discard button and confirm it is disabled too.
+    fieldInput(tree, 'roundInterval').props.onChange({ target: { value: '35' } })
+    tree = render()
+    const discard = byTestId(tree, 'dcp-discard')
+    assert.ok(discard, `${label}: discard appears when dirty`)
+    assert.equal(discard.props.disabled, true, `${label}: discard disabled`)
+    assert.equal(textOf(saveStatusNode(tree)), '当前配置为只读，无法从界面修改。', `${label}: readOnly status wins over dirty`)
+
+    // Disabled handlers guard their own clicks.
+    const sw = byTestId(tree, 'dcp-switch-pruneBeforeCompact')
+    const before = sw.props['aria-checked']
+    sw.props.onClick()
+    segButton(tree, 'onModelSwitch', 'off').props.onClick()
+    tree = render()
+    assert.equal(byTestId(tree, 'dcp-switch-pruneBeforeCompact').props['aria-checked'], before, `${label}: disabled switch ignores clicks`)
+    assert.equal(segButton(tree, 'onModelSwitch', 'off').props['aria-pressed'], 'false', `${label}: disabled segmented option ignores clicks`)
+  }
+})
+
+test('presets, reset defaults, and discard only edit the draft without calling mutate', () => {
+  const calls = []
+  const { render } = mountPage({
+    connection: null,
+    state: {
+      status: 'ready',
+      value: { thresholdRatio: 0.9, retainRatio: 0.5, roundInterval: 99, onModelSwitch: 'off', language: 'zh' },
+      revision: 3,
+      writable: true,
+    },
+    mutate: (...args) => {
+      calls.push(args)
+      return true
+    },
+  })
+  let tree = render()
+  assert.equal(textOf(saveStatusNode(tree)), '配置已同步，改动保存后立即生效。')
+  assert.equal(byTestId(tree, 'dcp-discard'), undefined)
+
+  for (const [preset, threshold, round] of [
+    ['recommended', '0.7', '50'],
+    ['aggressive', '0.55', '25'],
+    ['conservative', '0.85', '0'],
+  ]) {
+    const button = findOne(tree, (n) => n.props && n.props['data-preset'] === preset)
+    assert.ok(button, `${preset} preset button must render`)
+    button.props.onClick()
+    tree = render()
+    assert.equal(fieldInput(tree, 'thresholdRatio').props.value, threshold, `${preset} threshold`)
+    assert.equal(fieldInput(tree, 'roundInterval').props.value, round, `${preset} roundInterval`)
+    assert.equal(segButton(tree, 'language', 'zh').props['aria-pressed'], 'true', `${preset} keeps untouched language`)
+    assert.ok(textOf(saveStatusNode(tree)).startsWith('有 '), `${preset} shows dirty hint`)
+    assert.ok(byTestId(tree, 'dcp-discard'), `${preset} keeps draft discardable`)
+    assert.equal(calls.length, 0, `${preset} must not call mutate`)
+  }
+
+  byTestId(tree, 'dcp-reset-defaults').props.onClick()
+  tree = render()
+  assert.equal(fieldInput(tree, 'thresholdRatio').props.value, '0.8')
+  assert.equal(fieldInput(tree, 'roundInterval').props.value, '50')
+  assert.equal(segButton(tree, 'language', 'en').props['aria-pressed'], 'true')
+  assert.ok(textOf(saveStatusNode(tree)).startsWith('有 '))
+  assert.equal(calls.length, 0, 'reset defaults must not call mutate')
+
+  byTestId(tree, 'dcp-discard').props.onClick()
+  tree = render()
+  assert.equal(fieldInput(tree, 'thresholdRatio').props.value, '0.9')
+  assert.equal(fieldInput(tree, 'roundInterval').props.value, '99')
+  assert.equal(segButton(tree, 'onModelSwitch', 'off').props['aria-pressed'], 'true')
+  assert.equal(segButton(tree, 'language', 'zh').props['aria-pressed'], 'true')
+  assert.equal(textOf(saveStatusNode(tree)), '配置已同步，改动保存后立即生效。')
+  assert.equal(byTestId(tree, 'dcp-discard'), undefined)
+  assert.equal(calls.length, 0, 'discard must not call mutate')
+})
+
+test('switch clicks toggle draft state and disabled switches ignore clicks', () => {
+  const { render } = mountPage({ connection: null })
+  let tree = render()
+  let sw = byTestId(tree, 'dcp-switch-pruneBeforeCompact')
+  assert.equal(sw.props['aria-checked'], true)
+  assert.equal(textOf(sw), '开')
+  sw.props.onClick()
+  tree = render()
+  sw = byTestId(tree, 'dcp-switch-pruneBeforeCompact')
+  assert.equal(sw.props['aria-checked'], false)
+  assert.equal(textOf(sw), '关')
+  assert.ok(textOf(saveStatusNode(tree)).startsWith('有 '))
+  sw.props.onClick()
+  tree = render()
+  assert.equal(byTestId(tree, 'dcp-switch-pruneBeforeCompact').props['aria-checked'], true)
+
+  const ro = mountPage({
+    connection: null,
+    state: { status: 'ready', value: {}, revision: 1, writable: false },
+  })
+  tree = ro.render()
+  sw = byTestId(tree, 'dcp-switch-pruneBeforeCompact')
+  assert.equal(sw.props.disabled, true)
+  sw.props.onClick()
+  tree = ro.render()
+  assert.equal(byTestId(tree, 'dcp-switch-pruneBeforeCompact').props['aria-checked'], true)
+})
+
+test('TagEditor supports enter/comma splitting, dedupe, add button, remove, restore defaults, and composition', () => {
+  const editor = mountTagEditor()
+  let tree = editor.render()
+  const input = () => findOne(tree, (n) => n.props && n.props['data-tag-input'] === 'protectedTools')
+  const tags = () => findAll(tree, (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-tag-rm'))
+  const addButton = () => findOne(tree, (n) => n.type === 'button' && textOf(n) === '添加')
+  const restoreButton = () => findOne(tree, (n) => n.props && n.props['data-tag-restore'] === 'protectedTools')
+  assert.equal(tags().length, 3)
+  assert.equal(restoreButton(), undefined, 'restore hidden when list matches defaults')
+  assert.equal(addButton().props.disabled, true)
+
+  // Enter commits whitespace/comma separated values, dedupes, and clears the input.
+  input().props.onChange({ target: { value: '  mcp__*  edit, new1,new2 , ' } })
+  tree = editor.render()
+  assert.equal(addButton().props.disabled, false)
+  let prevented = false
+  input().props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, preventDefault: () => { prevented = true } })
+  assert.ok(prevented)
+  assert.deepEqual(editor.changes.at(-1), ['write', 'edit', 'apply_patch', 'mcp__*', 'new1', 'new2'])
+  tree = editor.render()
+  assert.equal(input().props.value, '')
+  assert.equal(tags().length, 6)
+
+  // Add button commits too.
+  input().props.onChange({ target: { value: 'extra' } })
+  tree = editor.render()
+  addButton().props.onClick()
+  assert.deepEqual(editor.changes.at(-1), ['write', 'edit', 'apply_patch', 'mcp__*', 'new1', 'new2', 'extra'])
+  tree = editor.render()
+  assert.equal(input().props.value, '')
+  assert.equal(tags().length, 7)
+  assert.ok(restoreButton(), 'restore appears when protectedTools differs from defaults')
+
+  // Enter during IME composition does not commit.
+  const beforeCompose = editor.changes.length
+  input().props.onChange({ target: { value: 'composed' } })
+  tree = editor.render()
+  let composePrevented = false
+  input().props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, preventDefault: () => { composePrevented = true } })
+  assert.equal(composePrevented, false)
+  assert.equal(editor.changes.length, beforeCompose)
+  tree = editor.render()
+  assert.equal(input().props.value, 'composed')
+
+  // × removes one tag.
+  const removeEdit = findOne(tree, (n) => n.type === 'button' && n.props['aria-label'] === '移除 edit')
+  assert.ok(removeEdit)
+  removeEdit.props.onClick()
+  assert.ok(!editor.changes.at(-1).includes('edit'))
+  tree = editor.render()
+  assert.equal(tags().length, 6)
+
+  // Restore defaults brings back the default tool list and hides the button.
+  restoreButton().props.onClick()
+  assert.deepEqual(editor.changes.at(-1), ['write', 'edit', 'apply_patch'])
+  tree = editor.render()
+  assert.equal(tags().length, 3)
+  assert.equal(restoreButton(), undefined)
+
+  // Empty state + file patterns never show restore.
+  const files = mountTagEditor({ fieldKey: 'protectedFilePatterns', values: ['*.env'] })
+  tree = files.render()
+  assert.equal(findOne(tree, (n) => n.props && n.props['data-tag-restore']), undefined)
+  const empty = mountTagEditor({ fieldKey: 'protectedFilePatterns', values: [] })
+  tree = empty.render()
+  assert.ok(textOf(tree).includes('（当前为空）'))
+  assert.equal(findOne(tree, (n) => n.type === 'button' && textOf(n) === '添加').props.disabled, true)
+
+  // Disabled editor ignores every action.
+  const disabled = mountTagEditor({ values: ['write'], disabled: true })
+  tree = disabled.render()
+  const dInput = findOne(tree, (n) => n.props && n.props['data-tag-input'] === 'protectedTools')
+  const dAdd = findOne(tree, (n) => n.type === 'button' && textOf(n) === '添加')
+  const dRestore = findOne(tree, (n) => n.props && n.props['data-tag-restore'] === 'protectedTools')
+  const dRemove = findOne(tree, (n) => n.type === 'button' && n.props['aria-label'] === '移除 write')
+  assert.equal(dInput.props.disabled, true)
+  assert.equal(dAdd.props.disabled, true)
+  assert.equal(dRestore.props.disabled, true)
+  assert.equal(dRemove.props.disabled, true)
+  dInput.props.onChange({ target: { value: 'x' } })
+  tree = disabled.render()
+  findOne(tree, (n) => n.props && n.props['data-tag-input'] === 'protectedTools')
+    .props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, preventDefault: () => {} })
+  findOne(tree, (n) => n.type === 'button' && textOf(n) === '添加').props.onClick()
+  findOne(tree, (n) => n.type === 'button' && n.props['aria-label'] === '移除 write').props.onClick()
+  findOne(tree, (n) => n.props && n.props['data-tag-restore'] === 'protectedTools').props.onClick()
+  assert.equal(disabled.changes.length, 0)
+})
+
+test('onModelSwitch off disables modelSwitchMinTokens and purgeErrors off hides purgeErrorTurns', () => {
+  const { render } = mountPage({ connection: null })
+  let tree = render()
+  assert.equal(fieldInput(tree, 'modelSwitchMinTokens').props.disabled, false)
+  assert.ok(!findOne(tree, (n) => n.props && n.props['data-field-row'] === 'modelSwitchMinTokens').props.className.includes('is-muted'))
+  segButton(tree, 'onModelSwitch', 'off').props.onClick()
+  tree = render()
+  assert.equal(fieldInput(tree, 'modelSwitchMinTokens').props.disabled, true)
+  assert.ok(findOne(tree, (n) => n.props && n.props['data-field-row'] === 'modelSwitchMinTokens').props.className.includes('is-muted'))
+  segButton(tree, 'onModelSwitch', 'notice').props.onClick()
+  tree = render()
+  assert.equal(fieldInput(tree, 'modelSwitchMinTokens').props.disabled, false)
+
+  let purgeRow = findOne(tree, (n) => n.props && n.props['data-field-row'] === 'purgeErrorTurns')
+  assert.equal(purgeRow.props.hidden, undefined)
+  byTestId(tree, 'dcp-switch-purgeErrors').props.onClick()
+  tree = render()
+  purgeRow = findOne(tree, (n) => n.props && n.props['data-field-row'] === 'purgeErrorTurns')
+  assert.equal(purgeRow.props.hidden, true)
+  assert.equal(byTestId(tree, 'dcp-switch-purgeErrors').props['aria-checked'], false)
+})
+
+test('new UI copy matches 03-IA design spec verbatim in zh and en', () => {
+  const { mod } = loadClientModule()
+  const { dictionaries } = mod.__test
+  const expected = {
+    tabStatus: ['状态', 'Status'],
+    tabStrategy: ['压缩策略', 'Compaction strategy'],
+    tabProtect: ['保护与高级', 'Protection & advanced'],
+    statsLoading: ['读取中…', 'Reading…'],
+    statsStaleNotice: ['刷新失败，当前显示的是上次成功读取的数据。', 'Refresh failed. Showing data from the last successful fetch.'],
+    statsLoadFailed: ['读取运行状态失败：{msg}', 'Failed to read runtime status: {msg}'],
+    statsLoadFailedHint: ['请检查连接后重试。', 'Check the connection and try again.'],
+    statsRetry: ['重试', 'Retry'],
+    statsReload: ['重新读取', 'Reload'],
+    statsEmptyTitle: ['暂无状态数据', 'No status data yet'],
+    statsEmptyDesc: ['暂时没有可显示的运行状态，可重新读取或检查连接。', 'No runtime status to show yet. Try reading again or check your connection.'],
+    statsSessionsEmpty: ['暂无活跃会话', 'No active sessions'],
+    statsSessionsOverflow: ['另有 {count} 个会话未显示', '{count} more sessions not shown'],
+    formLoading: ['正在读取配置…', 'Loading configuration…'],
+    statsUnknownError: ['未知错误', 'Unknown error'],
+    toggleOn: ['开', 'On'],
+    toggleOff: ['关', 'Off'],
+  }
+  assert.equal(Object.keys(expected).length, 17)
+  for (const [key, [zh, en]] of Object.entries(expected)) {
+    assert.equal(dictionaries.zh[key], zh, `zh.${key}`)
+    assert.equal(dictionaries.en[key], en, `en.${key}`)
+  }
+})
+
+test('client source avoids prototype theme hooks and hardcoded switch labels', () => {
+  for (const banned of ['--dsw-', '演示', '演示数据', 'data-theme', '--frame-top-clearance']) {
+    assert.ok(!clientSource.includes(banned), `client/index.js must not contain ${banned}`)
+  }
+  // Exact '开' / '关' literals may only live in the dictionary entries the switch reads through tr().
+  assert.equal((clientSource.match(/'开'/g) || []).length, 1)
+  assert.equal((clientSource.match(/'关'/g) || []).length, 1)
+  assert.ok(clientSource.includes("toggleOn: '开'"))
+  assert.ok(clientSource.includes("toggleOff: '关'"))
+  assert.ok(clientSource.includes("tr('toggleOn')"))
+  assert.ok(clientSource.includes("tr('toggleOff')"))
+  assert.ok(!/\?\s*'开'\s*:\s*'关'/.test(clientSource))
 })

@@ -4,7 +4,7 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 
 ## 配置入口（三条路）
 
-1. **Web / Desktop 可视化配置**：点击左侧导航栏 **DCP 压缩**（或打开 **Plugins → dsh-dcp**）即可查看实时统计、套用快捷预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 和 `protectedFilePatterns` 标签列表）。所有可编辑键在宿主侧均声明为 `.volatile()`，保存后通过 `loader/volatile-update` 立即生效，无需重启。
+1. **Web / Desktop 可视化配置**：点击左侧导航栏 **DCP 压缩**（配置只在左侧栏入口提供；插件详情页只保留包详情，不含配置表单）即可查看实时统计、套用快捷预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 和 `protectedFilePatterns` 标签列表）。所有可编辑键在宿主侧均声明为 `.volatile()`，保存后通过 `loader/volatile-update` 立即生效，无需重启。
 2. **会话内临时调参**：`/dcp set <键> <值>`，只影响当前会话，重启失效。
 3. **持久化**：dsh-dcp 挂载块的 `config:` 段。两条挂载路径写的默认块相同：
 
