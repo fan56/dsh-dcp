@@ -30,6 +30,8 @@ window.__ModuleLoader__.load({
     const NS = 'dshDcp'
     const STATS_RPC_METHOD = 'dsh-dcp/stats'
     const STYLE_ATTR = 'data-plugin'
+    const STATS_RPC_TIMEOUT_MS = 10000
+    const FORM_LOAD_TIMEOUT_MS = 3000
 
     const DEFAULT_PROTECTED_TOOLS = ['write', 'edit', 'apply_patch']
     const TAB_KEYS = ['status', 'strategy', 'protect']
@@ -231,6 +233,7 @@ window.__ModuleLoader__.load({
         statsLoadFailed: '读取运行状态失败：{msg}',
         statsStaleNotice: '刷新失败，当前显示的是上次成功读取的数据。',
         statsLoadFailedHint: '请检查连接后重试。',
+        statsUnknownError: '未知错误',
         statsRetry: '重试',
         statsReload: '重新读取',
         statsEmptyTitle: '暂无状态数据',
@@ -238,6 +241,8 @@ window.__ModuleLoader__.load({
         statsSessionsEmpty: '暂无活跃会话',
         statsSessionsOverflow: '另有 {count} 个会话未显示',
         formLoading: '正在读取配置…',
+        toggleOn: '开',
+        toggleOff: '关',
       },
       en: {
         panelLabel: 'DCP',
@@ -345,6 +350,7 @@ window.__ModuleLoader__.load({
         statsLoadFailed: 'Failed to read runtime status: {msg}',
         statsStaleNotice: 'Refresh failed. Showing data from the last successful fetch.',
         statsLoadFailedHint: 'Check the connection and try again.',
+        statsUnknownError: 'Unknown error',
         statsRetry: 'Retry',
         statsReload: 'Reload',
         statsEmptyTitle: 'No status data yet',
@@ -352,6 +358,8 @@ window.__ModuleLoader__.load({
         statsSessionsEmpty: 'No active sessions',
         statsSessionsOverflow: '{count} more sessions not shown',
         formLoading: 'Loading configuration…',
+        toggleOn: 'On',
+        toggleOff: 'Off',
       },
     }
 
@@ -374,9 +382,6 @@ window.__ModuleLoader__.load({
   --dcp-accent-ink: #FFFFFF;
   --dcp-accent-soft: #DDEEF0;
   --dcp-ok: #196A43;
-  --dcp-ok-bg: #E2F1E9;
-  --dcp-warn: #7E4A0D;
-  --dcp-warn-bg: #FBF0DC;
   --dcp-danger: #A1242E;
   --dcp-danger-bg: #F8E5E7;
   --dcp-focus: #0C5B66;
@@ -386,7 +391,6 @@ window.__ModuleLoader__.load({
   --dcp-fs-sm: 13px;
   --dcp-fs-md: 14px;
   --dcp-fs-lg: 15px;
-  --dcp-fs-xl: 18px;
   --dcp-radius-sm: 4px;
   --dcp-radius-md: 6px;
   --dcp-radius-lg: 8px;
@@ -394,6 +398,7 @@ window.__ModuleLoader__.load({
   --dcp-motion: 150ms;
   --dcp-ease: cubic-bezier(0.2, 0, 0, 1);
   --dsh-dcp-bar-h: 56px;
+  --dsh-dcp-savebar-h: 56px;
 }
 body[data-ds-dark-theme] .dsh-dcp-panel,
 body[data-ds-dark-theme] .dsh-dcp-cfg {
@@ -410,9 +415,6 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   --dcp-accent-ink: #0A1B1E;
   --dcp-accent-soft: #1B2E33;
   --dcp-ok: #6FCB95;
-  --dcp-ok-bg: #14261C;
-  --dcp-warn: #E3AD63;
-  --dcp-warn-bg: #2A2115;
   --dcp-danger: #F08A92;
   --dcp-danger-bg: #2F1A1E;
   --dcp-focus: #74C7D0;
@@ -455,6 +457,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   letter-spacing: 0.01em;
   -webkit-font-smoothing: antialiased;
   scroll-padding-top: calc(var(--dsh-frame-top-clearance, 0px) + var(--dsh-dcp-bar-h) + 8px);
+  scroll-padding-bottom: calc(var(--dsh-dcp-savebar-h, 56px) + 8px);
 }
 .dsh-dcp-panel > * {
   flex-shrink: 0;
@@ -1390,7 +1393,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         }
         if (typeof result.message === 'string' && result.message.length > 0) return result.message
       }
-      return 'unknown error'
+      return ''
     }
 
     /** Validate a draft + raw numeric inputs, returning `{ errors, parsed }`. */
@@ -1430,7 +1433,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       parseNum('headroomTokens', { min: 0, integer: true, errorKey: 'errNonNegInt' })
       parseNum('compactionRetries', { min: 0, integer: true, errorKey: 'errNonNegInt' })
       parseNum('maxOverflowRetries', { min: 0, integer: true, errorKey: 'errNonNegInt' })
-      parseNum('purgeErrorTurns', { min: 0, integer: true, errorKey: 'errNonNegInt' })
+      if (!draft || draft.purgeErrors !== false) {
+        parseNum('purgeErrorTurns', { min: 0, integer: true, errorKey: 'errNonNegInt' })
+      }
       parseNum('roundInterval', { min: 0, integer: true, errorKey: 'errNonNegInt' })
       parseNum('modelSwitchMinTokens', { min: 0, integer: true, errorKey: 'errNonNegInt' })
       parseNum('maxItems', { min: 1, integer: true, errorKey: 'errPosInt' })
@@ -1484,6 +1489,31 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     function formatNumber(value) {
       const n = Number(value) || 0
       return n.toLocaleString('en-US')
+    }
+
+    function focusElement(refOrEl) {
+      const el = refOrEl && typeof refOrEl === 'object' && 'current' in refOrEl ? refOrEl.current : refOrEl
+      if (!el || typeof el.focus !== 'function') return false
+      try {
+        el.focus({ preventScroll: true })
+        return true
+      } catch (_e) {
+        try {
+          el.focus()
+          return true
+        } catch (_e2) {
+          return false
+        }
+      }
+    }
+
+    function focusIsLost() {
+      if (typeof document === 'undefined') return true
+      const active = document.activeElement
+      if (!active) return true
+      if (active === document.body) return true
+      if (active && active.isConnected === false) return true
+      return false
     }
 
     /** Tag/chip editor for string lists (protectedTools, protectedFilePatterns). */
@@ -1615,14 +1645,28 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       const [savePhase, setSavePhase] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
       const [saveError, setSaveError] = useState('')
       const [stats, setStats] = useState({ status: 'loading', value: null, error: '' })
+      const [lastValidThreshold, setLastValidThreshold] = useState(() => {
+        const initial = normalizeConfig(acceptedValue)
+        return typeof initial.thresholdRatio === 'number' && Number.isFinite(initial.thresholdRatio)
+          ? initial.thresholdRatio
+          : 0.8
+      })
+      const [statusFocusEpoch, setStatusFocusEpoch] = useState(0)
       const acceptedKeyRef = useRef('')
+      const pageRootRef = useRef(null)
       const tabsbarRef = useRef(null)
       const tabsInnerRef = useRef(null)
+      const savebarRef = useRef(null)
       const statusRef = useRef(null)
       const refreshBtnRef = useRef(null)
+      const retryBtnRef = useRef(null)
+      const reloadBtnRef = useRef(null)
+      const staleRetryBtnRef = useRef(null)
+      const stateTitleRef = useRef(null)
       const restoreFocusRef = useRef(false)
       const fetchInFlightRef = useRef(false)
-      const lastValidThresholdRef = useRef(null)
+      const pendingRefetchRef = useRef(false)
+      const pendingStatusFocusRef = useRef(false)
       const tabRefs = useRef({})
       const statsStatus = stats && typeof stats.status === 'string' ? stats.status : 'loading'
 
@@ -1638,6 +1682,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           const next = normalizeConfig(acceptedValue)
           setDraft(next)
           setNumInputs(numericInputsOf(next))
+          setLastValidThreshold(next.thresholdRatio)
         }
       }, [serializedAccepted])
 
@@ -1666,7 +1711,31 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         }
       }, [])
 
-      const fetchStats = useCallback(async () => {
+      useEffect(() => {
+        const bar = savebarRef.current
+        if (!bar) return undefined
+        const rootEl = pageRootRef.current && typeof pageRootRef.current.closest === 'function'
+          ? pageRootRef.current.closest('.dsh-dcp-panel')
+          : null
+        if (!rootEl) return undefined
+        const measure = () => {
+          try {
+            const style = rootEl.style
+            if (style && typeof style.setProperty === 'function') {
+              style.setProperty('--dsh-dcp-savebar-h', `${bar.offsetHeight || 0}px`)
+            }
+          } catch (_e) { /* cosmetic measurement only */ }
+        }
+        measure()
+        if (typeof ResizeObserver === 'undefined') return undefined
+        const observer = new ResizeObserver(measure)
+        try { observer.observe(bar) } catch (_e) { return undefined }
+        return () => {
+          try { observer.disconnect() } catch (_e) { /* ignore */ }
+        }
+      }, [])
+
+      const fetchStats = useCallback(() => {
         const rpc = connection && connection.rpc && typeof connection.rpc.call === 'function'
           ? connection.rpc
           : null
@@ -1674,59 +1743,108 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           setStats({ status: 'unavailable', value: null, error: '' })
           return
         }
-        if (fetchInFlightRef.current) return
+        if (fetchInFlightRef.current) {
+          pendingRefetchRef.current = true
+          return
+        }
         fetchInFlightRef.current = true
+        pendingRefetchRef.current = false
         setStats((prev) => ({ status: 'loading', value: prev ? prev.value : null, error: '' }))
-        try {
-          const result = await rpc.call('/api', STATS_RPC_METHOD, {})
-          if (result && result.ok && result.value) {
-            const value = result.value
-            const hasStats = value.stats && typeof value.stats === 'object' && !Array.isArray(value.stats)
-            if (hasStats) {
-              setStats({ status: 'ready', value, error: '' })
+        let settled = false
+        let timeoutId = null
+        const finish = (failed, payload) => {
+          if (settled) return
+          settled = true
+          if (timeoutId !== null && typeof clearTimeout === 'function') clearTimeout(timeoutId)
+          try {
+            if (failed) {
+              const msg = statsErrorMessage(null, payload)
+              setStats((prev) => (prev && prev.value
+                ? { status: 'stale', value: prev.value, error: msg }
+                : { status: 'failed', value: null, error: msg }))
+            } else if (payload && payload.ok && payload.value) {
+              const value = payload.value
+              const hasStats = value.stats && typeof value.stats === 'object' && !Array.isArray(value.stats)
+              if (hasStats) {
+                setStats({ status: 'ready', value, error: '' })
+              } else {
+                setStats({ status: 'empty', value: null, error: '' })
+              }
             } else {
-              setStats({ status: 'empty', value: null, error: '' })
+              const msg = statsErrorMessage(payload, null)
+              setStats((prev) => (prev && prev.value
+                ? { status: 'stale', value: prev.value, error: msg }
+                : { status: 'failed', value: null, error: msg }))
             }
-          } else {
-            const msg = statsErrorMessage(result, null)
-            setStats((prev) => (prev && prev.value
-              ? { status: 'stale', value: prev.value, error: msg }
-              : { status: 'failed', value: null, error: msg }))
+          } finally {
+            fetchInFlightRef.current = false
+            if (pendingRefetchRef.current) {
+              pendingRefetchRef.current = false
+              fetchStats()
+            }
           }
+        }
+        let pending
+        try {
+          pending = rpc.call('/api', STATS_RPC_METHOD, {})
         } catch (err) {
-          const msg = statsErrorMessage(null, err)
-          setStats((prev) => (prev && prev.value
-            ? { status: 'stale', value: prev.value, error: msg }
-            : { status: 'failed', value: null, error: msg }))
-        } finally {
-          fetchInFlightRef.current = false
+          finish(true, err)
+          return
+        }
+        timeoutId = setTimeout(() => finish(true, new Error('')), STATS_RPC_TIMEOUT_MS)
+        if (timeoutId && typeof timeoutId.unref === 'function') timeoutId.unref()
+        if (pending && typeof pending.then === 'function') {
+          pending.then((result) => finish(false, result), (err) => finish(true, err))
+        } else {
+          finish(false, pending)
         }
       }, [connection])
 
       useEffect(() => {
-        void fetchStats()
+        fetchStats()
       }, [fetchStats])
 
-      // Keep focus inside the stats area when a context retry/reload button unmounts.
+      // Keep focus inside the stats area when refresh/retry/reload buttons unmount.
       useEffect(() => {
-        if (!restoreFocusRef.current || statsStatus !== 'loading') return
-        restoreFocusRef.current = false
-        const el = refreshBtnRef.current
-        if (el && typeof el.focus === 'function') {
-          try { el.focus({ preventScroll: true }) } catch (_e) {
-            try { el.focus() } catch (_e2) { /* ignore */ }
-          }
+        if (statsStatus === 'loading') {
+          if (!restoreFocusRef.current) return
+          focusElement(refreshBtnRef)
+          return
         }
+        if (!restoreFocusRef.current) return
+        restoreFocusRef.current = false
+        const contextRef = statsStatus === 'failed'
+          ? retryBtnRef
+          : statsStatus === 'empty'
+            ? reloadBtnRef
+            : statsStatus === 'stale'
+              ? staleRetryBtnRef
+              : null
+        if (focusElement(contextRef)) return
+        if (statsStatus === 'failed' || statsStatus === 'empty' || statsStatus === 'stale') {
+          if (focusElement(stateTitleRef)) return
+        }
+        if (focusElement(refreshBtnRef)) return
+        focusElement(pageRootRef)
       }, [statsStatus])
+
+      useEffect(() => {
+        if (!pendingStatusFocusRef.current) return
+        pendingStatusFocusRef.current = false
+        if (!focusIsLost()) return
+        if (focusElement(statusRef)) return
+        focusElement(pageRootRef)
+      }, [statusFocusEpoch])
 
       const handleTopRefresh = () => {
         if (statsStatus === 'loading' || fetchInFlightRef.current) return
-        void fetchStats()
+        restoreFocusRef.current = true
+        fetchStats()
       }
       const refreshFromContext = () => {
         if (statsStatus === 'loading' || fetchInFlightRef.current) return
         restoreFocusRef.current = true
-        void fetchStats()
+        fetchStats()
       }
 
       const validation = useMemo(() => validateDraft(draft, numInputs, tr), [draft, numInputs, tr])
@@ -1742,6 +1860,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 
       const setNumField = (key, text) => {
         setNumInputs((prev) => ({ ...prev, [key]: text }))
+        if (key === 'thresholdRatio') {
+          const raw = String(text ?? '').trim()
+          const n = raw === '' ? NaN : Number(raw)
+          if (Number.isFinite(n) && n >= 0.05 && n <= 1) setLastValidThreshold(n)
+        }
         setSavePhase('idle')
         setSaveError('')
       }
@@ -1753,6 +1876,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         const next = { ...draft, ...preset }
         setDraft(next)
         setNumInputs(numericInputsOf(next))
+        setLastValidThreshold(next.thresholdRatio)
         setSavePhase('idle')
         setSaveError('')
       }
@@ -1762,18 +1886,14 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         const next = normalizeConfig({})
         setDraft(next)
         setNumInputs(numericInputsOf(next))
+        setLastValidThreshold(next.thresholdRatio)
         setSavePhase('idle')
         setSaveError('')
       }
 
-      const focusStatusIfLost = () => {
-        try {
-          const active = typeof document !== 'undefined' ? document.activeElement : null
-          const el = statusRef.current
-          if (el && typeof el.focus === 'function' && (!active || active === document.body)) {
-            el.focus({ preventScroll: true })
-          }
-        } catch (_e) { /* focus is best-effort */ }
+      const requestStatusFocus = () => {
+        pendingStatusFocusRef.current = true
+        setStatusFocusEpoch((n) => n + 1)
       }
 
       const handleDiscard = () => {
@@ -1783,7 +1903,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         setNumInputs(numericInputsOf(next))
         setSavePhase('idle')
         setSaveError('')
-        focusStatusIfLost()
+        requestStatusFocus()
       }
 
       const handleSave = async () => {
@@ -1803,8 +1923,8 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             setSaveError(tr('saveFailed'))
           } else {
             setSavePhase('saved')
-            void fetchStats()
-            focusStatusIfLost()
+            requestStatusFocus()
+            fetchStats()
           }
         } catch (err) {
           setSavePhase('error')
@@ -1860,12 +1980,8 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         const error = validation.errors[key]
         const control = opts && opts.ratio
           ? (() => {
-            const rawText = String(numInputs.thresholdRatio ?? '').trim()
-            const rawNum = rawText === '' ? NaN : Number(rawText)
-            const rawValid = Number.isFinite(rawNum) && rawNum >= 0.05 && rawNum <= 1
-            if (rawValid) lastValidThresholdRef.current = rawNum
-            const lastValid = typeof lastValidThresholdRef.current === 'number'
-              ? lastValidThresholdRef.current
+            const lastValid = typeof lastValidThreshold === 'number'
+              ? lastValidThreshold
               : draft.thresholdRatio
             const shown = Math.min(1, Math.max(0.05, lastValid || 0.8))
             const percentClass = `dsh-dcp-percent${error ? ' is-err' : ''}`
@@ -1879,6 +1995,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
                 disabled: !writable,
                 value: shown,
                 'aria-label': label,
+                'aria-invalid': error ? 'true' : 'false',
                 'aria-describedby': describedBy(key, true),
                 className: 'dsh-dcp-range',
                 onChange: (e) => setNumField(key, e.target.value),
@@ -1921,7 +2038,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           h('span', { className: 'dsh-dcp-switch-track', 'aria-hidden': 'true' },
             h('span', { className: 'dsh-dcp-switch-thumb' }),
           ),
-          h('span', { className: 'dsh-dcp-switch-text' }, on ? '开' : '关'),
+          h('span', { className: 'dsh-dcp-switch-text' }, on ? tr('toggleOn') : tr('toggleOff')),
         )
         return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false })
       }
@@ -1978,7 +2095,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         ? stats.value.perSession
         : []
       const statsErrorMsg = stats && stats.error ? stats.error : ''
-      const errorText = formatTemplate(tr('statsLoadFailed'), { msg: statsErrorMsg })
+      const errorText = formatTemplate(tr('statsLoadFailed'), { msg: statsErrorMsg || tr('statsUnknownError') })
       const showTopRefresh = statsStatus === 'ready' || statsStatus === 'loading'
       const staleText = tr('statsStaleNotice')
 
@@ -2005,6 +2122,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           ),
           h('span', null, staleText),
           h('button', {
+            ref: staleRetryBtnRef,
             type: 'button',
             className: 'dsh-dcp-btn dsh-dcp-btn-sm',
             'data-testid': 'dcp-stats-retry',
@@ -2015,7 +2133,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 
       const statsBody = (() => {
         if (statsStatus === 'loading') {
-          return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-stats-state': 'loading' },
+          return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-stats-state': 'loading', role: 'status' },
             h('p', { className: 'dsh-dcp-state-msg' }, tr('statsLoading')),
             h('div', { className: 'dsh-dcp-skeleton', 'aria-hidden': 'true' },
               h('span'), h('span'), h('span'),
@@ -2024,10 +2142,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         }
         if (statsStatus === 'empty') {
           return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-stats-state': 'empty' },
-            h('p', { className: 'dsh-dcp-state-title' }, tr('statsEmptyTitle')),
+            h('p', { ref: stateTitleRef, tabIndex: -1, className: 'dsh-dcp-state-title' }, tr('statsEmptyTitle')),
             h('p', { className: 'dsh-dcp-state-msg' }, tr('statsEmptyDesc')),
             h('div', { className: 'dsh-dcp-state-actions' },
               h('button', {
+                ref: reloadBtnRef,
                 type: 'button',
                 className: 'dsh-dcp-btn',
                 'data-testid': 'dcp-stats-reload',
@@ -2038,10 +2157,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         }
         if (statsStatus === 'failed') {
           return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-stats-state': 'failed' },
-            h('p', { className: 'dsh-dcp-state-title' }, errorText),
+            h('p', { ref: stateTitleRef, tabIndex: -1, className: 'dsh-dcp-state-title' }, errorText),
             h('p', { className: 'dsh-dcp-state-msg' }, tr('statsLoadFailedHint')),
             h('div', { className: 'dsh-dcp-state-actions' },
               h('button', {
+                ref: retryBtnRef,
                 type: 'button',
                 className: 'dsh-dcp-btn',
                 'data-testid': 'dcp-stats-retry',
@@ -2099,7 +2219,6 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         'data-tab-panel': 'status',
         'aria-labelledby': 'dsh-dcp-tab-status',
         'data-section': 'stats',
-        'aria-label': tr('statsTitle'),
         hidden: activeTab !== 'status' ? true : undefined,
       },
         showTopRefresh
@@ -2297,7 +2416,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         statusText = tr('cleanHint')
       }
 
-      const saveBar = h('div', { className: 'dsh-dcp-savebar', 'data-footer': 'save' },
+      const saveBar = h('div', { ref: savebarRef, className: 'dsh-dcp-savebar', 'data-footer': 'save' },
         h('div', { className: 'dsh-dcp-savebar-inner' },
           h('p', {
             className: 'dsh-dcp-save-status',
@@ -2335,7 +2454,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         ),
       )
 
-      return h('div', { className: 'dsh-dcp-cfg', 'data-dcp-config-page': '' },
+      return h('div', { ref: pageRootRef, tabIndex: -1, className: 'dsh-dcp-cfg', 'data-dcp-config-page': '' },
         tabs,
         h('div', { className: 'dsh-dcp-content' },
           statusSection,
@@ -2350,27 +2469,46 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     function LiveConfigHost({ ctx, t, providedForm, header }) {
       const tr = translatorOf(t)
       const form = providedForm || configFormOf(ctx)
-      const [snapshot, setSnapshot] = useState(() => {
+      const readSnapshot = () => {
         if (form && form.state) return form.state
         if (form && typeof form.getSnapshot === 'function') return form.getSnapshot()
         return undefined
-      })
+      }
+      const [snapshot, setSnapshot] = useState(readSnapshot)
+      const [loadTimedOut, setLoadTimedOut] = useState(false)
 
       useEffect(() => {
+        setLoadTimedOut(false)
         if (form && form.state && typeof form.subscribe !== 'function') {
           setSnapshot(form.state)
           return undefined
         }
         if (!form || typeof form.subscribe !== 'function') return undefined
         setSnapshot(typeof form.getSnapshot === 'function' ? form.getSnapshot() : undefined)
-        return form.subscribe(() => setSnapshot(form.getSnapshot()))
+        const unsubscribe = form.subscribe(() => setSnapshot(form.getSnapshot()))
+        return () => {
+          if (typeof unsubscribe === 'function') unsubscribe()
+        }
       }, [form])
+
+      const hasSnapshot = Boolean(snapshot)
+      useEffect(() => {
+        if (!form || hasSnapshot) {
+          if (hasSnapshot) setLoadTimedOut(false)
+          return undefined
+        }
+        const timer = setTimeout(() => setLoadTimedOut(true), FORM_LOAD_TIMEOUT_MS)
+        return () => clearTimeout(timer)
+      }, [form, hasSnapshot])
 
       if (!form) {
         return h('p', { className: 'dsh-dcp-unavailable', 'data-dcp-config-unavailable': '' }, tr('unavailable'))
       }
       if (!snapshot) {
-        return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-dcp-config-loading': '' },
+        if (loadTimedOut) {
+          return h('p', { className: 'dsh-dcp-unavailable', 'data-dcp-config-unavailable': '' }, tr('unavailable'))
+        }
+        return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-dcp-config-loading': '', role: 'status' },
           h('p', { className: 'dsh-dcp-state-msg' }, tr('formLoading')),
           h('div', { className: 'dsh-dcp-skeleton', 'aria-hidden': 'true' },
             h('span'), h('span'), h('span'),
@@ -2474,8 +2612,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         validateDraft,
         diffOps,
         DcpConfigPage,
+        LiveConfigHost,
         DcpPanelIcon,
         DcpSidebarPanel,
+        STATS_RPC_TIMEOUT_MS,
+        FORM_LOAD_TIMEOUT_MS,
       },
     }
   },
