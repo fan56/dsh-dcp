@@ -129,8 +129,6 @@ window.__ModuleLoader__.load({
         panelLabel: 'DCP 压缩',
         panelTitle: 'dsh-dcp 上下文压缩',
         panelDesc: '零 LLM 确定性压缩与表面剪枝；保存后立即生效，无需重启。',
-        pruneOn: '开',
-        pruneOff: '关',
         statsTitle: '运行统计',
         statsRefresh: '刷新',
         statsRefreshing: '刷新中…',
@@ -229,9 +227,9 @@ window.__ModuleLoader__.load({
         tabStatus: '状态',
         tabStrategy: '压缩策略',
         tabProtect: '保护与高级',
-        lastUpdated: '上次更新',
         statsLoading: '读取中…',
         statsLoadFailed: '读取运行状态失败：{msg}',
+        statsStaleNotice: '刷新失败，当前显示的是上次成功读取的数据。',
         statsLoadFailedHint: '请检查连接后重试。',
         statsRetry: '重试',
         statsReload: '重新读取',
@@ -245,8 +243,6 @@ window.__ModuleLoader__.load({
         panelLabel: 'DCP',
         panelTitle: 'dsh-dcp Context Pruning',
         panelDesc: 'Deterministic zero-LLM compaction & surface pruning; saved edits apply immediately without restart.',
-        pruneOn: 'on',
-        pruneOff: 'off',
         statsTitle: 'Live stats',
         statsRefresh: 'Refresh',
         statsRefreshing: 'Refreshing…',
@@ -345,9 +341,9 @@ window.__ModuleLoader__.load({
         tabStatus: 'Status',
         tabStrategy: 'Compaction strategy',
         tabProtect: 'Protection & advanced',
-        lastUpdated: 'Last updated',
         statsLoading: 'Reading…',
         statsLoadFailed: 'Failed to read runtime status: {msg}',
+        statsStaleNotice: 'Refresh failed. Showing data from the last successful fetch.',
         statsLoadFailedHint: 'Check the connection and try again.',
         statsRetry: 'Retry',
         statsReload: 'Reload',
@@ -612,15 +608,6 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   gap: 8px;
   flex-wrap: wrap;
 }
-.dsh-dcp-updated {
-  font-size: var(--dcp-fs-xs);
-  color: var(--dcp-ink-3);
-  font-variant-numeric: tabular-nums;
-}
-.dsh-dcp-updated time {
-  font-family: var(--dcp-font-mono);
-  letter-spacing: 0;
-}
 .dsh-dcp-stale-banner {
   display: flex;
   flex-wrap: wrap;
@@ -793,7 +780,8 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 .dsh-dcp-btn:hover:not(:disabled) {
   background: var(--dcp-surface-2);
 }
-.dsh-dcp-btn:disabled {
+.dsh-dcp-btn:disabled,
+.dsh-dcp-btn[aria-disabled="true"] {
   background: var(--dcp-surface-2);
   color: var(--dcp-ink-3);
   border-color: var(--dcp-line);
@@ -924,6 +912,12 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 .dsh-dcp-field-row.is-muted .dsh-dcp-field-name {
   color: var(--dcp-ink-2);
 }
+.dsh-dcp-field-row.is-tags {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(70px, 110px);
+}
+.dsh-dcp-field-row.is-tags .dsh-dcp-tag-input {
+  max-width: none;
+}
 .dsh-dcp-feedback {
   font-size: var(--dcp-fs-xs);
   line-height: 1.55;
@@ -999,6 +993,10 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   font-size: var(--dcp-fs-xs);
   color: var(--dcp-ink-3);
   font-variant-numeric: tabular-nums;
+}
+.dsh-dcp-percent.is-err {
+  color: var(--dcp-danger);
+  font-weight: 550;
 }
 .dsh-dcp-switch {
   appearance: none;
@@ -1174,7 +1172,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   min-width: 0;
 }
 .dsh-dcp-tag-input {
-  flex: 1 1 160px;
+  flex: 1 1 360px;
   min-width: 0;
   max-width: none;
 }
@@ -1234,7 +1232,8 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   }
 }
 @container dsh-dcp-panel (max-width: 680px) {
-  .dsh-dcp-field-row {
+  .dsh-dcp-field-row,
+  .dsh-dcp-field-row.is-tags {
     grid-template-columns: 1fr;
     gap: 8px;
   }
@@ -1487,16 +1486,6 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       return n.toLocaleString('en-US')
     }
 
-    function pad2(n) {
-      return (n < 10 ? '0' : '') + n
-    }
-
-    function formatClock(date) {
-      const d = date instanceof Date ? date : new Date(date)
-      if (Number.isNaN(d.getTime())) return '--:--:--'
-      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
-    }
-
     /** Tag/chip editor for string lists (protectedTools, protectedFilePatterns). */
     function TagEditor({ fieldKey, values, placeholder, disabled, onChange, t }) {
       const [input, setInput] = useState('')
@@ -1588,9 +1577,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     }
 
     /** Three-column field row (info / control / feedback). */
-    function buildFieldRow({ fieldKey, label, desc, error, control, labelable, hidden, muted }) {
+    function buildFieldRow({ fieldKey, label, desc, error, control, labelable, hidden, muted, wide }) {
       const rowProps = {
-        className: `dsh-dcp-field-row${muted ? ' is-muted' : ''}`,
+        className: `dsh-dcp-field-row${muted ? ' is-muted' : ''}${wide ? ' is-tags' : ''}`,
         'data-field-row': fieldKey,
       }
       if (hidden === true) rowProps.hidden = true
@@ -1626,12 +1615,16 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       const [savePhase, setSavePhase] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
       const [saveError, setSaveError] = useState('')
       const [stats, setStats] = useState({ status: 'loading', value: null, error: '' })
-      const [updatedAt, setUpdatedAt] = useState(null)
       const acceptedKeyRef = useRef('')
       const tabsbarRef = useRef(null)
       const tabsInnerRef = useRef(null)
       const statusRef = useRef(null)
+      const refreshBtnRef = useRef(null)
+      const restoreFocusRef = useRef(false)
+      const fetchInFlightRef = useRef(false)
+      const lastValidThresholdRef = useRef(null)
       const tabRefs = useRef({})
+      const statsStatus = stats && typeof stats.status === 'string' ? stats.status : 'loading'
 
       // Sync draft when the host pushes a new accepted revision.
       const serializedAccepted = JSON.stringify({ rev: stateRevision, val: acceptedValue })
@@ -1681,6 +1674,8 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           setStats({ status: 'unavailable', value: null, error: '' })
           return
         }
+        if (fetchInFlightRef.current) return
+        fetchInFlightRef.current = true
         setStats((prev) => ({ status: 'loading', value: prev ? prev.value : null, error: '' }))
         try {
           const result = await rpc.call('/api', STATS_RPC_METHOD, {})
@@ -1692,7 +1687,6 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             } else {
               setStats({ status: 'empty', value: null, error: '' })
             }
-            setUpdatedAt(Date.now())
           } else {
             const msg = statsErrorMessage(result, null)
             setStats((prev) => (prev && prev.value
@@ -1704,12 +1698,36 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           setStats((prev) => (prev && prev.value
             ? { status: 'stale', value: prev.value, error: msg }
             : { status: 'failed', value: null, error: msg }))
+        } finally {
+          fetchInFlightRef.current = false
         }
       }, [connection])
 
       useEffect(() => {
         void fetchStats()
       }, [fetchStats])
+
+      // Keep focus inside the stats area when a context retry/reload button unmounts.
+      useEffect(() => {
+        if (!restoreFocusRef.current || statsStatus !== 'loading') return
+        restoreFocusRef.current = false
+        const el = refreshBtnRef.current
+        if (el && typeof el.focus === 'function') {
+          try { el.focus({ preventScroll: true }) } catch (_e) {
+            try { el.focus() } catch (_e2) { /* ignore */ }
+          }
+        }
+      }, [statsStatus])
+
+      const handleTopRefresh = () => {
+        if (statsStatus === 'loading' || fetchInFlightRef.current) return
+        void fetchStats()
+      }
+      const refreshFromContext = () => {
+        if (statsStatus === 'loading' || fetchInFlightRef.current) return
+        restoreFocusRef.current = true
+        void fetchStats()
+      }
 
       const validation = useMemo(() => validateDraft(draft, numInputs, tr), [draft, numInputs, tr])
       const hasErrors = Object.keys(validation.errors).length > 0
@@ -1842,9 +1860,15 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         const error = validation.errors[key]
         const control = opts && opts.ratio
           ? (() => {
-            const tvRaw = Number(numInputs.thresholdRatio)
-            const tv = Number.isFinite(tvRaw) ? tvRaw : draft.thresholdRatio
-            const rangeVal = Math.min(1, Math.max(0.05, tv || 0.8))
+            const rawText = String(numInputs.thresholdRatio ?? '').trim()
+            const rawNum = rawText === '' ? NaN : Number(rawText)
+            const rawValid = Number.isFinite(rawNum) && rawNum >= 0.05 && rawNum <= 1
+            if (rawValid) lastValidThresholdRef.current = rawNum
+            const lastValid = typeof lastValidThresholdRef.current === 'number'
+              ? lastValidThresholdRef.current
+              : draft.thresholdRatio
+            const shown = Math.min(1, Math.max(0.05, lastValid || 0.8))
+            const percentClass = `dsh-dcp-percent${error ? ' is-err' : ''}`
             return h('div', { className: 'dsh-dcp-range-row' },
               h('input', {
                 id: `dsh-dcp-range-${key}`,
@@ -1853,14 +1877,14 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
                 max: 1,
                 step: 0.05,
                 disabled: !writable,
-                value: rangeVal,
+                value: shown,
                 'aria-label': label,
                 'aria-describedby': describedBy(key, true),
                 className: 'dsh-dcp-range',
                 onChange: (e) => setNumField(key, e.target.value),
               }),
               numberInput(key, { min: 0.05, max: 1, step: 0.05, className: 'dsh-dcp-input-narrow' }),
-              h('span', { className: 'dsh-dcp-percent' }, `${Math.round((tvRaw || 0) * 100)}%`),
+              h('span', { className: percentClass }, `${Math.round(shown * 100)}%`),
             )
           })()
           : numberInput(key, opts)
@@ -1897,7 +1921,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           h('span', { className: 'dsh-dcp-switch-track', 'aria-hidden': 'true' },
             h('span', { className: 'dsh-dcp-switch-thumb' }),
           ),
-          h('span', { className: 'dsh-dcp-switch-text' }, on ? tr('pruneOn') : tr('pruneOff')),
+          h('span', { className: 'dsh-dcp-switch-text' }, on ? '开' : '关'),
         )
         return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false })
       }
@@ -1943,10 +1967,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           t: tr,
           onChange: (next) => setField(key, next),
         })
-        return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false })
+        return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false, wide: true })
       }
 
-      const statsStatus = stats && typeof stats.status === 'string' ? stats.status : 'loading'
       const statsData = stats && stats.value && stats.value.stats &&
         typeof stats.value.stats === 'object' && !Array.isArray(stats.value.stats)
         ? stats.value.stats
@@ -1954,9 +1977,10 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       const perSession = stats && stats.value && Array.isArray(stats.value.perSession)
         ? stats.value.perSession
         : []
-      const updatedClock = updatedAt ? formatClock(new Date(updatedAt)) : '--:--:--'
       const statsErrorMsg = stats && stats.error ? stats.error : ''
       const errorText = formatTemplate(tr('statsLoadFailed'), { msg: statsErrorMsg })
+      const showTopRefresh = statsStatus === 'ready' || statsStatus === 'loading'
+      const staleText = tr('statsStaleNotice')
 
       const metricCard = (labelKey, value) => h('div', { className: 'dsh-dcp-metric-card' },
         h('p', { className: 'dsh-dcp-metric-label' }, tr(labelKey)),
@@ -1979,12 +2003,12 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             h('path', { d: 'M8 2.2 14 13H2L8 2.2z' }),
             h('path', { d: 'M8 6.4v3.2M8 11.4h.01' }),
           ),
-          h('span', null, errorText),
+          h('span', null, staleText),
           h('button', {
             type: 'button',
             className: 'dsh-dcp-btn dsh-dcp-btn-sm',
             'data-testid': 'dcp-stats-retry',
-            onClick: () => { void fetchStats() },
+            onClick: refreshFromContext,
           }, tr('statsRetry')),
         )
         : null
@@ -2007,7 +2031,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
                 type: 'button',
                 className: 'dsh-dcp-btn',
                 'data-testid': 'dcp-stats-reload',
-                onClick: () => { void fetchStats() },
+                onClick: refreshFromContext,
               }, tr('statsReload')),
             ),
           )
@@ -2021,7 +2045,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
                 type: 'button',
                 className: 'dsh-dcp-btn',
                 'data-testid': 'dcp-stats-retry',
-                onClick: () => { void fetchStats() },
+                onClick: refreshFromContext,
               }, tr('statsRetry')),
             ),
           )
@@ -2078,23 +2102,20 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         'aria-label': tr('statsTitle'),
         hidden: activeTab !== 'status' ? true : undefined,
       },
-        h('div', { className: 'dsh-dcp-status-top' },
-          h('div', { className: 'dsh-dcp-status-toolbar' },
-            h('span', { className: 'dsh-dcp-updated' },
-              tr('lastUpdated'), ' ',
-              h('time', null, updatedClock),
-            ),
-            statsStatus === 'unavailable'
-              ? null
-              : h('button', {
+        showTopRefresh
+          ? h('div', { className: 'dsh-dcp-status-top' },
+            h('div', { className: 'dsh-dcp-status-toolbar' },
+              h('button', {
+                ref: refreshBtnRef,
                 type: 'button',
                 className: 'dsh-dcp-btn dsh-dcp-btn-sm',
-                disabled: statsStatus === 'loading',
+                'aria-disabled': statsStatus === 'loading' ? 'true' : undefined,
                 'data-testid': 'dcp-stats-refresh',
-                onClick: () => { void fetchStats() },
+                onClick: handleTopRefresh,
               }, statsStatus === 'loading' ? tr('statsRefreshing') : tr('statsRefresh')),
-          ),
-        ),
+            ),
+          )
+          : null,
         staleBanner,
         statsBody,
       )

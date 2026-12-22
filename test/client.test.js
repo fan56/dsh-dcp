@@ -40,6 +40,25 @@ function depsEqual(a, b) {
 function createTestRuntime() {
   const slots = []
   let cursor = 0
+  let focusedNode = null
+  const attachRefs = (node) => {
+    if (node === null || node === undefined || node === false || node === true) return
+    if (Array.isArray(node)) {
+      for (const item of node) attachRefs(item)
+      return
+    }
+    if (typeof node !== 'object' || !node.type) return
+    const ref = node.props && node.props.ref
+    if (ref && typeof ref === 'object') {
+      ref.current = {
+        node,
+        focus: () => { focusedNode = node },
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) attachRefs(child)
+    }
+  }
   const React = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useCallback(fn, deps) {
@@ -82,6 +101,7 @@ function createTestRuntime() {
     render(fn, props) {
       cursor = 0
       const tree = fn(props)
+      attachRefs(tree)
       for (const slot of slots) {
         if (slot && slot.effect && !slot.ran) {
           slot.ran = true
@@ -90,6 +110,7 @@ function createTestRuntime() {
       }
       return tree
     },
+    focused: () => focusedNode,
   }
 }
 
@@ -395,7 +416,8 @@ test('stats area distinguishes loading, ready, empty, failed, stale, and unavail
     assert.equal(calls.length, 1)
     assert.equal(calls[0].method, 'dsh-dcp/stats')
     const refresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
-    assert.equal(refresh.props.disabled, true)
+    assert.equal(refresh.props.disabled, undefined)
+    assert.equal(refresh.props['aria-disabled'], 'true')
     assert.equal(textOf(refresh), '刷新中…')
   }
 
@@ -421,6 +443,11 @@ test('stats area distinguishes loading, ready, empty, failed, stale, and unavail
     assert.ok(textOf(ready).includes('另有 4 个会话未显示'))
     assert.ok(!textOf(tree).includes('节省 LLM 摘要调用'))
     assert.ok(!textOf(tree).includes('LLM calls avoided'))
+    assert.ok(!textOf(tree).includes('上次更新'))
+    assert.ok(textOf(ready).includes('上次操作'))
+    const topRefresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
+    assert.ok(topRefresh)
+    assert.equal(topRefresh.props['aria-disabled'], undefined)
   }
 
   // empty result (RPC ok but no stats payload)
@@ -435,6 +462,7 @@ test('stats area distinguishes loading, ready, empty, failed, stale, and unavail
     assert.ok(empty)
     assert.ok(textOf(empty).includes('暂无状态数据'))
     assert.ok(findOne(empty, (n) => n.props && n.props['data-testid'] === 'dcp-stats-reload'))
+    assert.equal(findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh'), undefined)
   }
 
   // first failure (no previous data)
@@ -450,8 +478,8 @@ test('stats area distinguishes loading, ready, empty, failed, stale, and unavail
     assert.ok(textOf(failed).includes('读取运行状态失败：连接超时'))
     assert.ok(textOf(failed).includes('请检查连接后重试。'))
     assert.ok(findOne(failed, (n) => n.props && n.props['data-testid'] === 'dcp-stats-retry'))
-    const refresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
-    assert.equal(refresh.props.disabled, false)
+    assert.equal(findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh'), undefined)
+    assert.ok(!textOf(tree).includes('上次更新'))
   }
 
   // stale: refresh after data keeps old metrics and shows error banner
@@ -472,6 +500,11 @@ test('stats area distinguishes loading, ready, empty, failed, stale, and unavail
     const refresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
     refresh.props.onClick()
     assert.equal(calls.length, 2)
+    tree = render()
+    const loadingRefresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
+    assert.equal(loadingRefresh.props['aria-disabled'], 'true')
+    loadingRefresh.props.onClick()
+    assert.equal(calls.length, 2)
     calls[1].d.reject(new Error('timeout'))
     await calls[1].d.promise.catch(() => {})
     tree = render()
@@ -479,11 +512,13 @@ test('stats area distinguishes loading, ready, empty, failed, stale, and unavail
     assert.ok(stale)
     const banner = findOne(tree, (n) => n.props && n.props.role === 'alert')
     assert.ok(banner)
-    assert.ok(textOf(banner).includes('读取运行状态失败：timeout'))
+    assert.equal(textOf(banner).includes('刷新失败，当前显示的是上次成功读取的数据。'), true)
     assert.ok(findOne(banner, (n) => n.props && n.props['data-testid'] === 'dcp-stats-retry'))
+    assert.equal(findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh'), undefined)
     assert.ok(textOf(stale).includes('9'))
     assert.ok(textOf(stale).includes('暂无活跃会话'))
     assert.ok(textOf(stale).includes('暂无记录'))
+    assert.ok(!textOf(tree).includes('上次更新'))
   }
 
   // unavailable (no connection): no refresh button
@@ -496,6 +531,148 @@ test('stats area distinguishes loading, ready, empty, failed, stale, and unavail
     assert.ok(textOf(unavailable).includes('当前环境未连接实时统计接口'))
     assert.equal(findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh'), undefined)
   }
+})
+
+test('refresh/retry/reload keep focus and block duplicate in-flight requests', async () => {
+  // Context retry (failed -> loading): focus moves to the loading-area refresh button.
+  {
+    const { connection, calls } = rpcController()
+    const { render, rt } = mountPage({ connection })
+    render()
+    calls[0].d.reject(new Error('timeout'))
+    await calls[0].d.promise.catch(() => {})
+    let tree = render()
+    const retry = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-retry')
+    assert.ok(retry)
+    retry.props.onClick()
+    retry.props.onClick()
+    assert.equal(calls.length, 2, 'duplicate retry clicks must not issue another RPC')
+    tree = render()
+    const loadingRefresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
+    assert.ok(loadingRefresh)
+    assert.equal(loadingRefresh.props['aria-disabled'], 'true')
+    assert.equal(rt.focused(), loadingRefresh)
+    calls[1].d.resolve({ ok: true, value: { stats: { compactions: 1, shadowedTokens: 2, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] } })
+    await calls[1].d.promise
+    tree = render()
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'ready'))
+  }
+
+  // Empty-state reload restores focus too.
+  {
+    const { connection, calls } = rpcController()
+    const { render, rt } = mountPage({ connection })
+    render()
+    calls[0].d.resolve({ ok: true, value: { perSession: [] } })
+    await calls[0].d.promise
+    let tree = render()
+    const reload = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-reload')
+    assert.ok(reload)
+    reload.props.onClick()
+    reload.props.onClick()
+    assert.equal(calls.length, 2, 'duplicate reload clicks must not issue another RPC')
+    tree = render()
+    const loadingRefresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
+    assert.ok(loadingRefresh)
+    assert.equal(rt.focused(), loadingRefresh)
+    calls[1].d.resolve({ ok: true, value: { stats: { compactions: 1, shadowedTokens: 2, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] } })
+    await calls[1].d.promise
+    tree = render()
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'ready'))
+  }
+
+  // Stale-banner retry restores focus too.
+  {
+    const { connection, calls } = rpcController()
+    const { render, rt } = mountPage({ connection })
+    render()
+    calls[0].d.resolve({ ok: true, value: { stats: { compactions: 1, shadowedTokens: 2, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] } })
+    await calls[0].d.promise
+    let tree = render()
+    findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh').props.onClick()
+    tree = render()
+    calls[1].d.reject(new Error('timeout'))
+    await calls[1].d.promise.catch(() => {})
+    tree = render()
+    const retry = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-retry')
+    assert.ok(retry)
+    retry.props.onClick()
+    tree = render()
+    const loadingRefresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
+    assert.ok(loadingRefresh)
+    assert.equal(rt.focused(), loadingRefresh)
+    assert.equal(calls.length, 3)
+  }
+
+  // Top refresh: aria-disabled during loading, duplicate clicks ignored.
+  {
+    const { connection, calls } = rpcController()
+    const { render } = mountPage({ connection })
+    let tree = render()
+    calls[0].d.resolve({ ok: true, value: { stats: { compactions: 1, shadowedTokens: 2, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] } })
+    await calls[0].d.promise
+    tree = render()
+    const refresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
+    assert.equal(refresh.props['aria-disabled'], undefined)
+    refresh.props.onClick()
+    assert.equal(calls.length, 2)
+    tree = render()
+    const loadingRefresh = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-stats-refresh')
+    assert.equal(loadingRefresh.props['aria-disabled'], 'true')
+    assert.equal(loadingRefresh.props.disabled, undefined)
+    loadingRefresh.props.onClick()
+    assert.equal(calls.length, 2)
+  }
+})
+
+test('threshold ratio slider and percent keep the last valid value on invalid input', () => {
+  const { render } = mountPage({ connection: null })
+  let tree = render()
+  const input = () => findOne(tree, (n) => n.props && n.props['data-field'] === 'thresholdRatio')
+  const range = () => findOne(tree, (n) => n.type === 'input' && n.props && n.props.type === 'range')
+  const percent = () => findOne(tree, (n) => n.props && n.props.className && n.props.className.includes('dsh-dcp-percent'))
+  assert.equal(range().props.value, 0.7)
+  assert.equal(textOf(percent()), '70%')
+
+  input().props.onChange({ target: { value: '1.5' } })
+  tree = render()
+  assert.equal(input().props['aria-invalid'], 'true')
+  assert.equal(range().props.value, 0.7)
+  assert.equal(textOf(percent()), '70%')
+  assert.ok(percent().props.className.includes('is-err'))
+  assert.ok(!textOf(tree).includes('150%'))
+
+  input().props.onChange({ target: { value: '0.9' } })
+  tree = render()
+  assert.equal(input().props['aria-invalid'], 'false')
+  assert.equal(range().props.value, 0.9)
+  assert.equal(textOf(percent()), '90%')
+  assert.ok(!percent().props.className.includes('is-err'))
+
+  input().props.onChange({ target: { value: '1.5' } })
+  tree = render()
+  assert.equal(input().props['aria-invalid'], 'true')
+  assert.equal(range().props.value, 0.9)
+  assert.equal(textOf(percent()), '90%')
+  assert.ok(percent().props.className.includes('is-err'))
+
+  input().props.onChange({ target: { value: '0.01' } })
+  tree = render()
+  assert.equal(input().props['aria-invalid'], 'true')
+  assert.equal(range().props.value, 0.9)
+  assert.equal(textOf(percent()), '90%')
+})
+
+test('tag editor rows are wide, use host clearance, and avoid prototype theme hooks', () => {
+  const { render } = mountPage({ connection: null })
+  const tree = render()
+  const tagRows = findAll(tree, (n) => n.props && typeof n.props['data-field-row'] === 'string' && (n.props.className || '').includes('is-tags'))
+  assert.deepEqual(tagRows.map((n) => n.props['data-field-row']), ['protectedTools', 'protectedFilePatterns'])
+  assert.ok(clientSource.includes('.dsh-dcp-field-row.is-tags'))
+  assert.ok(clientSource.includes('flex: 1 1 360px'))
+  assert.ok(clientSource.includes('var(--dsh-frame-top-clearance, 0px)'))
+  assert.ok(!clientSource.includes('--frame-top-clearance'))
+  assert.ok(!clientSource.includes('data-theme'))
 })
 
 test('switches are native role=switch buttons with boolean aria-checked and only on/off text', () => {
@@ -524,9 +701,9 @@ test('i18n zh/en key sets match, new keys exist, unused key is removed', () => {
     assert.ok(dictionaries.en[key].length > 0, `en.${key} must be non-empty`)
   }
   const newKeys = [
-    'tabStatus', 'tabStrategy', 'tabProtect', 'lastUpdated', 'statsLoading', 'statsLoadFailed',
-    'statsLoadFailedHint', 'statsRetry', 'statsReload', 'statsEmptyTitle', 'statsEmptyDesc',
-    'statsSessionsEmpty', 'statsSessionsOverflow', 'formLoading',
+    'tabStatus', 'tabStrategy', 'tabProtect', 'statsLoading', 'statsLoadFailed',
+    'statsLoadFailedHint', 'statsStaleNotice', 'statsRetry', 'statsReload', 'statsEmptyTitle',
+    'statsEmptyDesc', 'statsSessionsEmpty', 'statsSessionsOverflow', 'formLoading',
   ]
   for (const key of newKeys) {
     assert.ok(Object.prototype.hasOwnProperty.call(dictionaries.zh, key), `zh.${key} must exist`)
@@ -534,8 +711,14 @@ test('i18n zh/en key sets match, new keys exist, unused key is removed', () => {
   }
   assert.ok(!('statsAvoided' in dictionaries.zh))
   assert.ok(!('statsAvoided' in dictionaries.en))
-  assert.equal(dictionaries.zh.pruneOn, '开')
-  assert.equal(dictionaries.zh.pruneOff, '关')
+  assert.ok(!('lastUpdated' in dictionaries.zh))
+  assert.ok(!('lastUpdated' in dictionaries.en))
+  assert.equal(dictionaries.zh.statsStaleNotice, '刷新失败，当前显示的是上次成功读取的数据。')
+  assert.equal(dictionaries.en.statsStaleNotice, 'Refresh failed. Showing data from the last successful fetch.')
+  assert.ok(!('pruneOn' in dictionaries.zh))
+  assert.ok(!('pruneOff' in dictionaries.zh))
+  assert.ok(!('summaryLine' in dictionaries.zh))
+  assert.ok(!('roundOff' in dictionaries.zh))
 })
 
 test('missing props do not throw', () => {
