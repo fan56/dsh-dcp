@@ -83,7 +83,12 @@ function createTestRuntime() {
       const index = cursor++
       const prev = slots[index]
       if (prev && depsEqual(prev.deps, deps)) return
-      slots[index] = { deps, effect: fn, ran: false }
+      slots[index] = {
+        deps,
+        effect: fn,
+        ran: false,
+        prevCleanup: prev && typeof prev.cleanup === 'function' ? prev.cleanup : undefined,
+      }
     },
     useRef(init) {
       const index = cursor++
@@ -99,6 +104,12 @@ function createTestRuntime() {
       }]
     },
   }
+  const runCleanup = (slot) => {
+    if (!slot || typeof slot.cleanup !== 'function') return
+    const cleanup = slot.cleanup
+    slot.cleanup = undefined
+    cleanup()
+  }
   return {
     React,
     render(fn, props) {
@@ -108,10 +119,24 @@ function createTestRuntime() {
       for (const slot of slots) {
         if (slot && slot.effect && !slot.ran) {
           slot.ran = true
+          const prevCleanup = slot.prevCleanup
+          slot.prevCleanup = undefined
+          if (typeof prevCleanup === 'function') prevCleanup()
           slot.cleanup = slot.effect()
         }
       }
       return tree
+    },
+    /** Simulate unmount: run every effect cleanup but keep slot state readable. */
+    unmount() {
+      for (const slot of slots) runCleanup(slot)
+    },
+    /** Simulate React StrictMode's mount -> cleanup -> mount cycle for effects. */
+    strictRemount() {
+      for (const slot of slots) runCleanup(slot)
+      for (const slot of slots) {
+        if (slot && slot.effect) slot.cleanup = slot.effect()
+      }
     },
     focused: () => focusedNode,
     reset() {
@@ -877,6 +902,91 @@ test('save success and discard restore focus to the save status only after commi
   }
 })
 
+test('focus restoration branches on the real document.activeElement state', async () => {
+  const body = { tagName: 'BODY', isConnected: true }
+  const setActiveElement = (activeElement) => {
+    globalThis.document = { activeElement, body }
+  }
+  const findStatus = (tree) => findOne(tree, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-save-status'))
+  const changeInput = (tree) => {
+    const input = findOne(tree, (n) => n.props && n.props['data-field'] === 'roundInterval')
+    input.props.onChange({ target: { value: '35' } })
+  }
+  try {
+    // Live, connected activeElement -> focus is not lost, discard must not steal it.
+    {
+      setActiveElement({ isConnected: true, tagName: 'BUTTON' })
+      const { render, rt } = mountPage({ connection: null })
+      let tree = render()
+      changeInput(tree)
+      tree = render()
+      findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-discard').props.onClick()
+      tree = render()
+      assert.equal(rt.focused(), null, 'discard must not steal focus while activeElement is still connected')
+    }
+
+    // activeElement collapsed to body -> focus lost, restore to status.
+    {
+      setActiveElement(body)
+      const { render, rt } = mountPage({ connection: null })
+      let tree = render()
+      changeInput(tree)
+      tree = render()
+      findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-discard').props.onClick()
+      tree = render()
+      assert.equal(rt.focused(), findStatus(tree), 'discard restores focus when activeElement is body')
+    }
+
+    // Detached activeElement (isConnected=false) counts as lost too.
+    {
+      setActiveElement({ isConnected: false, tagName: 'BUTTON' })
+      const { render, rt } = mountPage({ connection: null })
+      let tree = render()
+      changeInput(tree)
+      tree = render()
+      findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-discard').props.onClick()
+      tree = render()
+      assert.equal(rt.focused(), findStatus(tree), 'discard restores focus when activeElement is disconnected')
+    }
+
+    // Save success with a still-connected activeElement -> no focus grab.
+    {
+      setActiveElement({ isConnected: true, tagName: 'BUTTON' })
+      const gate = deferred()
+      const { render, rt } = mountPage({ connection: null, mutate: () => gate.promise })
+      let tree = render()
+      changeInput(tree)
+      tree = render()
+      findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-save').props.onClick()
+      tree = render()
+      gate.resolve(true)
+      await gate.promise
+      await flush()
+      tree = render()
+      assert.equal(rt.focused(), null, 'save must not steal focus while activeElement is still connected')
+    }
+
+    // Save success with activeElement lost -> restore to status.
+    {
+      setActiveElement({ isConnected: false, tagName: 'BUTTON' })
+      const gate = deferred()
+      const { render, rt } = mountPage({ connection: null, mutate: () => gate.promise })
+      let tree = render()
+      changeInput(tree)
+      tree = render()
+      findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-save').props.onClick()
+      tree = render()
+      gate.resolve(true)
+      await gate.promise
+      await flush()
+      tree = render()
+      assert.equal(rt.focused(), findStatus(tree), 'save restores focus when activeElement is disconnected')
+    }
+  } finally {
+    delete globalThis.document
+  }
+})
+
 test('failed retry/reload again keeps focus on the context button instead of BODY', async () => {
   // failed -> retry -> failed again
   {
@@ -1003,6 +1113,109 @@ test('save during in-flight stats queues a follow-up fetch; hung RPC times out a
   }
 })
 
+test('late stats result after a timeout is ignored', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { connection, calls } = rpcController()
+    const { render, mod } = mountPage({ connection })
+    const { STATS_RPC_TIMEOUT_MS } = mod.__test
+    let tree = render()
+    assert.equal(calls.length, 1)
+    mock.timers.tick(STATS_RPC_TIMEOUT_MS + 1)
+    await flush()
+    tree = render()
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'failed'))
+
+    calls[0].d.resolve({
+      ok: true,
+      value: { stats: { compactions: 9, shadowedTokens: 1, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] },
+    })
+    await calls[0].d.promise
+    await flush()
+    tree = render()
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'failed'), 'late result must not replace the timed-out state')
+    assert.equal(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'ready'), undefined)
+    assert.equal(calls.length, 1, 'late result must not trigger a refetch')
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('stats refetch queued by a connection swap uses the latest connection', async () => {
+  const first = rpcController()
+  const second = rpcController()
+  const { render, props } = mountPage({ connection: first.connection })
+  let tree = render()
+  assert.equal(first.calls.length, 1)
+  assert.equal(second.calls.length, 0)
+
+  props.connection = second.connection
+  tree = render()
+  assert.equal(second.calls.length, 0, 'new connection waits for the in-flight fetch to settle')
+
+  first.calls[0].d.resolve({
+    ok: true,
+    value: { stats: { compactions: 1, shadowedTokens: 0, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] },
+  })
+  await first.calls[0].d.promise
+  await flush()
+  assert.equal(first.calls.length, 1, 'old connection must not be hit again')
+  assert.equal(second.calls.length, 1, 'queued refetch must hit the new connection')
+
+  second.calls[0].d.resolve({
+    ok: true,
+    value: { stats: { compactions: 2, shadowedTokens: 0, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] },
+  })
+  await second.calls[0].d.promise
+  await flush()
+  tree = render()
+  assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'ready'))
+})
+
+test('StrictMode effect double-invoke does not send a duplicate stats RPC', async () => {
+  const { connection, calls } = rpcController()
+  const { render, rt } = mountPage({ connection })
+  render()
+  assert.equal(calls.length, 1)
+  rt.strictRemount()
+  assert.equal(calls.length, 1, 'effect re-run over the same connection must not queue another RPC')
+  calls[0].d.resolve({
+    ok: true,
+    value: { stats: { compactions: 1, shadowedTokens: 0, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] },
+  })
+  await calls[0].d.promise
+  await flush()
+  render()
+  assert.equal(calls.length, 1, 'settled fetch must not trigger a queued follow-up RPC')
+})
+
+test('unmounting the config page clears the stats timeout timer and ignores late results', async () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { connection, calls } = rpcController()
+    const { render, rt, mod } = mountPage({ connection })
+    const { STATS_RPC_TIMEOUT_MS } = mod.__test
+    let tree = render()
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'loading'))
+
+    rt.unmount()
+    await flush()
+    mock.timers.tick(STATS_RPC_TIMEOUT_MS + 1)
+    await flush()
+    calls[0].d.resolve({
+      ok: true,
+      value: { stats: { compactions: 3, shadowedTokens: 0, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] },
+    })
+    await calls[0].d.promise
+    await flush()
+    tree = render()
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'loading'), 'unmounted page must not flip to failed or ready after unmount')
+    assert.equal(calls.length, 1)
+  } finally {
+    mock.timers.reset()
+  }
+})
+
 test('LiveConfigHost shows unavailable without a form and times out a missing snapshot', () => {
   // No form at all -> unavailable immediately.
   {
@@ -1045,6 +1258,31 @@ test('LiveConfigHost shows unavailable without a form and times out a missing sn
   }
 })
 
+test('unmounting LiveConfigHost clears the form-load timeout timer', () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const rt = createTestRuntime()
+    const { mod } = loadClientModule(rt.React)
+    const { LiveConfigHost, dictionaries, FORM_LOAD_TIMEOUT_MS } = mod.__test
+    const t = (key) => dictionaries.zh[key] ?? key
+    const form = {
+      getSnapshot: () => undefined,
+      subscribe: () => () => {},
+      mutate: async () => true,
+    }
+    let tree = rt.render(LiveConfigHost, { ctx: null, t, providedForm: form })
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-dcp-config-loading'] !== undefined))
+
+    rt.unmount()
+    mock.timers.tick(FORM_LOAD_TIMEOUT_MS + 1)
+    tree = rt.render(LiveConfigHost, { ctx: null, t, providedForm: form })
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-dcp-config-loading'] !== undefined), 'unmounted host must not enter the timed-out unavailable state')
+    assert.equal(findOne(tree, (n) => n.props && n.props['data-dcp-config-unavailable'] !== undefined), undefined)
+  } finally {
+    mock.timers.reset()
+  }
+})
+
 test('hidden purgeErrorTurns stops blocking save when purgeErrors is turned off', () => {
   const { render } = mountPage({ connection: null })
   let tree = render()
@@ -1066,6 +1304,29 @@ test('hidden purgeErrorTurns stops blocking save when purgeErrors is turned off'
   assert.equal(input.props['aria-invalid'], 'false')
   save = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-save')
   assert.equal(save.props.disabled, false)
+})
+
+test('re-enabling purgeErrors surfaces the retained invalid purgeErrorTurns error again', () => {
+  const { render } = mountPage({ connection: null })
+  let tree = render()
+  findOne(tree, (n) => n.props && n.props['data-field'] === 'purgeErrorTurns').props.onChange({ target: { value: '-1' } })
+  tree = render()
+  assert.equal(findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-save').props.disabled, true)
+
+  // Turn purgeErrors off: row hidden and the invalid value no longer blocks save.
+  findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-switch-purgeErrors').props.onClick()
+  tree = render()
+  assert.equal(findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-save').props.disabled, false)
+
+  // Turn it back on: the raw invalid input is still there and validation reports it again.
+  findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-switch-purgeErrors').props.onClick()
+  tree = render()
+  const row = findOne(tree, (n) => n.props && n.props['data-field-row'] === 'purgeErrorTurns')
+  assert.notEqual(row.props.hidden, true, 'purgeErrorTurns row must become visible again')
+  const input = findOne(tree, (n) => n.props && n.props['data-field'] === 'purgeErrorTurns')
+  assert.equal(input.props['aria-invalid'], 'true', 'invalid purgeErrorTurns error must reappear')
+  const save = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-save')
+  assert.equal(save.props.disabled, true, 'invalid purgeErrorTurns must block save again')
 })
 
 test('missing props do not throw', () => {

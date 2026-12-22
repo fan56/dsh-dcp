@@ -1665,7 +1665,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       const stateTitleRef = useRef(null)
       const restoreFocusRef = useRef(false)
       const fetchInFlightRef = useRef(false)
+      const statsInFlightConnectionRef = useRef(null)
       const pendingRefetchRef = useRef(false)
+      const fetchStatsRef = useRef(null)
+      const statsTimerRef = useRef(null)
+      const mountedRef = useRef(true)
       const pendingStatusFocusRef = useRef(false)
       const tabRefs = useRef({})
       const statsStatus = stats && typeof stats.status === 'string' ? stats.status : 'loading'
@@ -1735,7 +1739,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         }
       }, [])
 
-      const fetchStats = useCallback(() => {
+      const fetchStats = useCallback((queueIfBusy) => {
         const rpc = connection && connection.rpc && typeof connection.rpc.call === 'function'
           ? connection.rpc
           : null
@@ -1744,10 +1748,16 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           return
         }
         if (fetchInFlightRef.current) {
-          pendingRefetchRef.current = true
+          // Explicit callers (save while a fetch is in flight) queue a follow-up.
+          // An effect re-run on the same connection (StrictMode double invoke)
+          // must not schedule a duplicate RPC; only a connection swap does.
+          if (queueIfBusy === true || statsInFlightConnectionRef.current !== connection) {
+            pendingRefetchRef.current = true
+          }
           return
         }
         fetchInFlightRef.current = true
+        statsInFlightConnectionRef.current = connection
         pendingRefetchRef.current = false
         setStats((prev) => ({ status: 'loading', value: prev ? prev.value : null, error: '' }))
         let settled = false
@@ -1756,7 +1766,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           if (settled) return
           settled = true
           if (timeoutId !== null && typeof clearTimeout === 'function') clearTimeout(timeoutId)
+          if (statsTimerRef.current === timeoutId) statsTimerRef.current = null
           try {
+            if (!mountedRef.current) return
             if (failed) {
               const msg = statsErrorMessage(null, payload)
               setStats((prev) => (prev && prev.value
@@ -1778,9 +1790,13 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             }
           } finally {
             fetchInFlightRef.current = false
+            statsInFlightConnectionRef.current = null
             if (pendingRefetchRef.current) {
               pendingRefetchRef.current = false
-              fetchStats()
+              // Re-enter through the latest fetchStats so a queued refetch
+              // after a connection swap targets the new connection.
+              const latestFetchStats = fetchStatsRef.current
+              if (mountedRef.current && typeof latestFetchStats === 'function') latestFetchStats()
             }
           }
         }
@@ -1792,6 +1808,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           return
         }
         timeoutId = setTimeout(() => finish(true, new Error('')), STATS_RPC_TIMEOUT_MS)
+        statsTimerRef.current = timeoutId
         if (timeoutId && typeof timeoutId.unref === 'function') timeoutId.unref()
         if (pending && typeof pending.then === 'function') {
           pending.then((result) => finish(false, result), (err) => finish(true, err))
@@ -1799,6 +1816,30 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           finish(false, pending)
         }
       }, [connection])
+      fetchStatsRef.current = fetchStats
+
+      useEffect(() => {
+        mountedRef.current = true
+        return () => {
+          mountedRef.current = false
+          pendingRefetchRef.current = false
+          const timer = statsTimerRef.current
+          // Defer timer/in-flight teardown to a microtask: StrictMode runs
+          // cleanup and setup back to back on mount, and clearing the in-flight
+          // marker there would let the re-run effect send a second RPC.
+          const teardown = () => {
+            if (mountedRef.current) return
+            fetchInFlightRef.current = false
+            statsInFlightConnectionRef.current = null
+            if (timer !== null && statsTimerRef.current === timer) {
+              statsTimerRef.current = null
+              if (typeof clearTimeout === 'function') clearTimeout(timer)
+            }
+          }
+          if (typeof queueMicrotask === 'function') queueMicrotask(teardown)
+          else Promise.resolve().then(teardown)
+        }
+      }, [])
 
       useEffect(() => {
         fetchStats()
@@ -1924,7 +1965,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           } else {
             setSavePhase('saved')
             requestStatusFocus()
-            fetchStats()
+            fetchStats(true)
           }
         } catch (err) {
           setSavePhase('error')
