@@ -8,9 +8,11 @@
  * The Plugins page slots (`plugins.bundle.config` / `plugins.row.config`) are
  * intentionally not registered, so configuration is not exposed on the plugin page.
  *
- * All editable keys are `.volatile()` on the host `DcpEngine.Config`, so saving
- * submits a single revision-fenced `form.mutate(ops, revision)` and takes effect
- * immediately without remounting the engine or restarting dsh.
+ * The page is split into three tabs (status / compaction strategy / protection &
+ * advanced) with a shared sticky save bar. All editable keys are `.volatile()` on
+ * the host `DcpEngine.Config`, so saving submits a single revision-fenced
+ * `form.mutate(ops, revision)` and takes effect immediately without remounting
+ * the engine or restarting dsh.
  *
  * Plain lazy-CJS module-loader artifact: no build step required.
  */
@@ -22,16 +24,6 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useCallback, useEffect, useMemo, useRef, useState } = React
 
-    let HostSwitch = null
-    let HostButton = null
-    try {
-      const uiPrimitives = require('@deepseek-ai/dsh-client-ui-primitives')
-      if (uiPrimitives && typeof uiPrimitives.Switch === 'function') HostSwitch = uiPrimitives.Switch
-      if (uiPrimitives && typeof uiPrimitives.Button === 'function') HostButton = uiPrimitives.Button
-    } catch (_missingPrimitives) {
-      /* unit tests and minimal shells run without ui-primitives */
-    }
-
     const PACKAGE_NAME = '@aiwayds/dsh-dcp'
     const ENTRY_ID = 'dsh-dcp'
     const PANEL_ID = 'dsh-dcp'
@@ -40,6 +32,7 @@ window.__ModuleLoader__.load({
     const STYLE_ATTR = 'data-plugin'
 
     const DEFAULT_PROTECTED_TOOLS = ['write', 'edit', 'apply_patch']
+    const TAB_KEYS = ['status', 'strategy', 'protect']
 
     const DEFAULTS = Object.freeze({
       thresholdRatio: 0.8,
@@ -136,6 +129,8 @@ window.__ModuleLoader__.load({
         panelLabel: 'DCP 压缩',
         panelTitle: 'dsh-dcp 上下文压缩',
         panelDesc: '零 LLM 确定性压缩与表面剪枝；保存后立即生效，无需重启。',
+        pruneOn: '开',
+        pruneOff: '关',
         statsTitle: '运行统计',
         statsRefresh: '刷新',
         statsRefreshing: '刷新中…',
@@ -143,7 +138,6 @@ window.__ModuleLoader__.load({
         statsCompactions: '压缩次数',
         statsShadowed: '已压历史 Tokens',
         statsPruned: '已剪枝工具 / Tokens',
-        statsAvoided: '节省 LLM 摘要调用',
         statsSessions: '活跃会话明细',
         statsLastAt: '上次操作',
         statsNever: '暂无记录',
@@ -232,11 +226,27 @@ window.__ModuleLoader__.load({
         errNonNegInt: '请输入 0 或正整数。',
         errPosInt: '请输入大于 0 的整数。',
         errFixValidation: '请先修正上方标红的配置项。',
+        tabStatus: '状态',
+        tabStrategy: '压缩策略',
+        tabProtect: '保护与高级',
+        lastUpdated: '上次更新',
+        statsLoading: '读取中…',
+        statsLoadFailed: '读取运行状态失败：{msg}',
+        statsLoadFailedHint: '请检查连接后重试。',
+        statsRetry: '重试',
+        statsReload: '重新读取',
+        statsEmptyTitle: '暂无状态数据',
+        statsEmptyDesc: '暂时没有可显示的运行状态，可重新读取或检查连接。',
+        statsSessionsEmpty: '暂无活跃会话',
+        statsSessionsOverflow: '另有 {count} 个会话未显示',
+        formLoading: '正在读取配置…',
       },
       en: {
         panelLabel: 'DCP',
         panelTitle: 'dsh-dcp Context Pruning',
         panelDesc: 'Deterministic zero-LLM compaction & surface pruning; saved edits apply immediately without restart.',
+        pruneOn: 'on',
+        pruneOff: 'off',
         statsTitle: 'Live stats',
         statsRefresh: 'Refresh',
         statsRefreshing: 'Refreshing…',
@@ -244,7 +254,6 @@ window.__ModuleLoader__.load({
         statsCompactions: 'Compactions',
         statsShadowed: 'Shadowed tokens',
         statsPruned: 'Pruned tools / tokens',
-        statsAvoided: 'LLM calls avoided',
         statsSessions: 'Active sessions',
         statsLastAt: 'Last activity',
         statsNever: 'No activity yet',
@@ -333,391 +342,957 @@ window.__ModuleLoader__.load({
         errNonNegInt: 'Must be 0 or a positive integer.',
         errPosInt: 'Must be a positive integer.',
         errFixValidation: 'Fix the highlighted validation errors before saving.',
+        tabStatus: 'Status',
+        tabStrategy: 'Compaction strategy',
+        tabProtect: 'Protection & advanced',
+        lastUpdated: 'Last updated',
+        statsLoading: 'Reading…',
+        statsLoadFailed: 'Failed to read runtime status: {msg}',
+        statsLoadFailedHint: 'Check the connection and try again.',
+        statsRetry: 'Retry',
+        statsReload: 'Reload',
+        statsEmptyTitle: 'No status data yet',
+        statsEmptyDesc: 'No runtime status to show yet. Try reading again or check your connection.',
+        statsSessionsEmpty: 'No active sessions',
+        statsSessionsOverflow: '{count} more sessions not shown',
+        formLoading: 'Loading configuration…',
       },
     }
 
+    const fallbackT = (key) => key
+    const translatorOf = (t) => (typeof t === 'function' ? t : fallbackT)
+
     const CSS = `
+.dsh-dcp-panel,
 .dsh-dcp-cfg {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  color: var(--dsw-alias-label-primary, #1f2329);
-  font-size: 13px;
-  line-height: 1.5;
-  padding: 4px 0 8px;
-  max-width: 820px;
+  --dcp-bg: #F4F6F8;
+  --dcp-surface: #FFFFFF;
+  --dcp-surface-2: #EAEFF3;
+  --dcp-ink: #14212B;
+  --dcp-ink-2: #3E4E5B;
+  --dcp-ink-3: #566673;
+  --dcp-line: #D5DDE4;
+  --dcp-line-strong: #7F8F9C;
+  --dcp-accent: #0C5B66;
+  --dcp-accent-hover: #094A53;
+  --dcp-accent-ink: #FFFFFF;
+  --dcp-accent-soft: #DDEEF0;
+  --dcp-ok: #196A43;
+  --dcp-ok-bg: #E2F1E9;
+  --dcp-warn: #7E4A0D;
+  --dcp-warn-bg: #FBF0DC;
+  --dcp-danger: #A1242E;
+  --dcp-danger-bg: #F8E5E7;
+  --dcp-focus: #0C5B66;
+  --dcp-font-sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --dcp-font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --dcp-fs-xs: 12px;
+  --dcp-fs-sm: 13px;
+  --dcp-fs-md: 14px;
+  --dcp-fs-lg: 15px;
+  --dcp-fs-xl: 18px;
+  --dcp-radius-sm: 4px;
+  --dcp-radius-md: 6px;
+  --dcp-radius-lg: 8px;
+  --dcp-pad-x: clamp(16px, 3.5%, 24px);
+  --dcp-motion: 150ms;
+  --dcp-ease: cubic-bezier(0.2, 0, 0, 1);
+  --dsh-dcp-bar-h: 56px;
 }
-.dsh-dcp-card {
-  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-module-platform, rgba(127, 127, 127, 0.06)));
-  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.2)));
-  border-radius: var(--dsw-radius-md, 10px);
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+body[data-ds-dark-theme] .dsh-dcp-panel,
+body[data-ds-dark-theme] .dsh-dcp-cfg {
+  --dcp-bg: #121417;
+  --dcp-surface: #181C20;
+  --dcp-surface-2: #1E2429;
+  --dcp-ink: #E8EEF2;
+  --dcp-ink-2: #B7C3CB;
+  --dcp-ink-3: #93A2AD;
+  --dcp-line: #2A3238;
+  --dcp-line-strong: #5F6E79;
+  --dcp-accent: #74C7D0;
+  --dcp-accent-hover: #8ED4DB;
+  --dcp-accent-ink: #0A1B1E;
+  --dcp-accent-soft: #1B2E33;
+  --dcp-ok: #6FCB95;
+  --dcp-ok-bg: #14261C;
+  --dcp-warn: #E3AD63;
+  --dcp-warn-bg: #2A2115;
+  --dcp-danger: #F08A92;
+  --dcp-danger-bg: #2F1A1E;
+  --dcp-focus: #74C7D0;
 }
-.dsh-dcp-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.dsh-dcp-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary, inherit);
-}
-.dsh-dcp-desc {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary, rgba(127, 127, 127, 0.9));
-}
-.dsh-dcp-metrics {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-}
-.dsh-dcp-metric {
-  background: var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.04));
-  border: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.14));
-  border-radius: var(--dsw-radius-sm, 8px);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.dsh-dcp-metric-label {
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary, rgba(127, 127, 127, 0.8));
-}
-.dsh-dcp-metric-value {
-  font-size: 18px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-primary, inherit);
-}
-.dsh-dcp-sessions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.dsh-dcp-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  background: var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.08));
-  border: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.2));
-  color: var(--dsw-alias-label-secondary, inherit);
-}
-.dsh-dcp-presets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 8px;
-}
-.dsh-dcp-preset-btn {
-  text-align: left;
-  padding: 10px 12px;
-  border-radius: var(--dsw-radius-sm, 8px);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.24));
-  background: var(--dsw-alias-bg-layer-1, transparent);
-  color: var(--dsw-alias-label-primary, inherit);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-.dsh-dcp-preset-btn:hover:not(:disabled) {
-  border-color: var(--dsw-alias-state-business-primary, #3b82f6);
-  background: var(--dsw-alias-bg-layer-3, rgba(59, 130, 246, 0.06));
-}
-.dsh-dcp-preset-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.dsh-dcp-preset-name {
-  font-size: 13px;
-  font-weight: 600;
-}
-.dsh-dcp-preset-hint {
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary, rgba(127, 127, 127, 0.8));
-}
-.dsh-dcp-field {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 8px 0;
-  border-top: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.12));
-}
-.dsh-dcp-field:first-of-type {
-  border-top: none;
-  padding-top: 2px;
-}
-.dsh-dcp-field-col {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-.dsh-dcp-field-meta {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.dsh-dcp-label {
-  display: block;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary, inherit);
-}
-.dsh-dcp-hint {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--dsw-alias-label-tertiary, rgba(127, 127, 127, 0.85));
-}
-.dsh-dcp-err {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--dsw-alias-state-error-primary, #e5484d);
-}
-.dsh-dcp-control {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.dsh-dcp-input {
-  width: 140px;
-  padding: 6px 10px;
-  border-radius: var(--dsw-radius-sm, 6px);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.28));
-  background: var(--dsw-alias-bg-layer-1, transparent);
-  color: var(--dsw-alias-label-primary, inherit);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  outline: none;
-}
-.dsh-dcp-input:focus {
-  border-color: var(--dsw-alias-state-business-primary, #3b82f6);
-}
-.dsh-dcp-input[aria-invalid="true"] {
-  border-color: var(--dsw-alias-state-error-primary, #e5484d);
-}
-.dsh-dcp-input-wide {
-  flex: 1 1 auto;
-  width: auto;
-  min-width: 180px;
-}
-.dsh-dcp-range {
-  width: 130px;
-  accent-color: var(--dsw-alias-state-business-primary, #3b82f6);
-}
-.dsh-dcp-seg {
-  display: inline-flex;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.28));
-  border-radius: var(--dsw-radius-sm, 6px);
-  overflow: hidden;
-  background: var(--dsw-alias-bg-layer-1, transparent);
-}
-.dsh-dcp-seg-btn {
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary, inherit);
-  padding: 5px 10px;
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.dsh-dcp-seg-btn[data-active="true"] {
-  background: var(--dsw-alias-state-business-primary, #3b82f6);
-  color: #ffffff;
-  font-weight: 500;
-}
-.dsh-dcp-seg-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.dsh-dcp-switch {
-  position: relative;
-  width: 36px;
-  height: 20px;
-  border-radius: 999px;
-  border: none;
-  padding: 2px;
-  background: var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.4));
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-.dsh-dcp-switch[aria-checked="true"] {
-  background: var(--dsw-alias-state-business-primary, #3b82f6);
-}
-.dsh-dcp-switch:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.dsh-dcp-switch-thumb {
-  display: block;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #ffffff;
-  transition: transform 0.15s ease;
-}
-.dsh-dcp-switch[aria-checked="true"] .dsh-dcp-switch-thumb {
-  transform: translateX(16px);
-}
-.dsh-dcp-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-.dsh-dcp-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.08));
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.25));
-}
-.dsh-dcp-tag-rm {
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary, inherit);
-  cursor: pointer;
-  padding: 0;
-  font-size: 13px;
-  line-height: 1;
-}
-.dsh-dcp-tag-rm:hover {
-  color: var(--dsw-alias-state-error-primary, #e5484d);
-}
-.dsh-dcp-tag-add {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.dsh-dcp-btn {
-  padding: 6px 12px;
-  border-radius: var(--dsw-radius-sm, 6px);
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.28));
-  background: var(--dsw-alias-bg-layer-1, transparent);
-  color: var(--dsw-alias-label-primary, inherit);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.dsh-dcp-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.dsh-dcp-btn-primary {
-  background: var(--dsw-alias-state-business-primary, #3b82f6);
-  border-color: var(--dsw-alias-state-business-primary, #3b82f6);
-  color: #ffffff;
-}
-.dsh-dcp-btn-ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary, inherit);
-}
-.dsh-dcp-details-toggle {
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: var(--dsw-alias-label-primary, inherit);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.dsh-dcp-footer {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-  border-radius: var(--dsw-radius-md, 10px);
-  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-module-platform, #f5f6f8));
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.22));
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
-}
-.dsh-dcp-status {
-  margin: 0;
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary, inherit);
-}
-.dsh-dcp-status[data-tone="ok"] {
-  color: var(--dsw-alias-state-success-primary, #16a34a);
-}
-.dsh-dcp-status[data-tone="err"] {
-  color: var(--dsw-alias-state-error-primary, #e5484d);
-}
-.dsh-dcp-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.dsh-dcp-muted {
-  font-size: 12px;
-  color: var(--dsw-alias-label-tertiary, rgba(127, 127, 127, 0.8));
-}
-.dsh-dcp-grid-3 {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
-}
-.dsh-dcp-mini-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.dsh-dcp-mini-field .dsh-dcp-input {
-  width: 100%;
+.dsh-dcp-panel,
+.dsh-dcp-panel *,
+.dsh-dcp-panel *::before,
+.dsh-dcp-panel *::after,
+.dsh-dcp-cfg,
+.dsh-dcp-cfg *,
+.dsh-dcp-cfg *::before,
+.dsh-dcp-cfg *::after {
   box-sizing: border-box;
+}
+.dsh-dcp-panel :where(button, input, select, textarea),
+.dsh-dcp-cfg :where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+}
+.dsh-dcp-panel :focus-visible,
+.dsh-dcp-cfg :focus-visible {
+  outline: 2px solid var(--dcp-focus);
+  outline-offset: 2px;
+  border-radius: var(--dcp-radius-sm);
 }
 .dsh-dcp-panel {
+  flex: 1 1 0%;
+  min-height: 0;
   height: 100%;
-  overflow-y: auto;
-  padding: 28px 32px 48px;
-  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  background: var(--dcp-bg);
+  color: var(--dcp-ink);
+  font-family: var(--dcp-font-sans);
+  font-size: var(--dcp-fs-md);
+  line-height: 1.6;
+  letter-spacing: 0.01em;
+  -webkit-font-smoothing: antialiased;
+  scroll-padding-top: calc(var(--dsh-frame-top-clearance, 0px) + var(--dsh-dcp-bar-h) + 8px);
+}
+.dsh-dcp-panel > * {
+  flex-shrink: 0;
+}
+.dsh-dcp-cfg {
+  flex: 1 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--dcp-ink);
+  font-family: var(--dcp-font-sans);
+  font-size: var(--dcp-fs-md);
+  line-height: 1.6;
+  letter-spacing: 0.01em;
+  -webkit-font-smoothing: antialiased;
+}
+.dsh-dcp-panel [hidden],
+.dsh-dcp-cfg [hidden] {
+  display: none !important;
 }
 .dsh-dcp-panel-head {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: 820px;
+  min-width: 0;
 }
 .dsh-dcp-panel-title {
   margin: 0;
   font-size: 20px;
-  font-weight: 600;
+  font-weight: 650;
   line-height: 1.3;
-  color: var(--dsw-alias-label-primary, inherit);
+  letter-spacing: -0.005em;
+  color: var(--dcp-ink);
 }
 .dsh-dcp-panel-desc {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--dcp-fs-sm);
+  line-height: 1.55;
+  color: var(--dcp-ink-3);
+}
+.dsh-dcp-tabsbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  padding-top: var(--dsh-frame-top-clearance, 0px);
+  background: var(--dcp-bg);
+  border-bottom: 1px solid var(--dcp-line);
+  container-type: inline-size;
+  container-name: dsh-dcp-topbar;
+}
+.dsh-dcp-tabsbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 8px var(--dcp-pad-x);
+  min-width: 0;
+}
+.dsh-dcp-tabs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  background: var(--dcp-surface-2);
+  border: 1px solid var(--dcp-line);
+  border-radius: var(--dcp-radius-md);
+  max-width: 100%;
+}
+.dsh-dcp-tab {
+  appearance: none;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dcp-ink-2);
+  font-size: var(--dcp-fs-sm);
+  font-weight: 550;
+  line-height: 1.45;
+  padding: 4px 14px;
+  border-radius: var(--dcp-radius-sm);
+  cursor: pointer;
+  min-height: 28px;
+  transition: background-color var(--dcp-motion) var(--dcp-ease), color var(--dcp-motion) var(--dcp-ease), border-color var(--dcp-motion) var(--dcp-ease);
+}
+.dsh-dcp-tab:hover {
+  color: var(--dcp-ink);
+}
+.dsh-dcp-tab.is-active {
+  background: var(--dcp-surface);
+  color: var(--dcp-ink);
+  border-color: var(--dcp-line);
+  font-weight: 650;
+}
+.dsh-dcp-content {
+  container-type: inline-size;
+  container-name: dsh-dcp-panel;
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 16px var(--dcp-pad-x) 24px;
+  min-width: 0;
+}
+.dsh-dcp-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.dsh-dcp-card {
+  background: var(--dcp-surface);
+  border: 1px solid var(--dcp-line);
+  border-radius: var(--dcp-radius-lg);
+  padding: 16px;
+  min-width: 0;
+}
+.dsh-dcp-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 12px;
+}
+.dsh-dcp-card-title {
+  margin: 0;
+  font-size: var(--dcp-fs-lg);
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+}
+.dsh-dcp-card-desc {
+  margin: -6px 0 10px;
+  font-size: var(--dcp-fs-sm);
+  color: var(--dcp-ink-3);
+  line-height: 1.6;
+}
+.dsh-dcp-status-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.dsh-dcp-status-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dsh-dcp-updated {
+  font-size: var(--dcp-fs-xs);
+  color: var(--dcp-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.dsh-dcp-updated time {
+  font-family: var(--dcp-font-mono);
+  letter-spacing: 0;
+}
+.dsh-dcp-stale-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--dcp-radius-md);
+  background: var(--dcp-danger-bg);
+  color: var(--dcp-danger);
+  font-size: var(--dcp-fs-sm);
+}
+.dsh-dcp-stale-banner svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.dsh-dcp-stale-banner span {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dsh-dcp-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.dsh-dcp-metric-card {
+  background: var(--dcp-surface);
+  border: 1px solid var(--dcp-line);
+  border-radius: var(--dcp-radius-lg);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.dsh-dcp-metric-label {
+  margin: 0 0 4px;
+  font-size: var(--dcp-fs-xs);
+  color: var(--dcp-ink-3);
+  letter-spacing: 0.04em;
+}
+.dsh-dcp-metric-value {
+  margin: 0;
+  font-size: var(--dcp-fs-lg);
+  font-weight: 650;
   line-height: 1.5;
-  color: var(--dsw-alias-label-secondary, rgba(127, 127, 127, 0.9));
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.dsh-dcp-session-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.dsh-dcp-session-badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-family: var(--dcp-font-mono);
+  font-size: var(--dcp-fs-xs);
+  letter-spacing: 0;
+  line-height: 1.5;
+  padding: 2px 8px;
+  background: var(--dcp-bg);
+  border: 1px solid var(--dcp-line);
+  color: var(--dcp-ink-2);
+  border-radius: var(--dcp-radius-sm);
+  font-weight: 500;
+}
+.dsh-dcp-session-overflow {
+  margin: 8px 0 0;
+}
+.dsh-dcp-detail-kv {
+  margin-top: 12px;
+}
+.dsh-dcp-kv {
+  display: grid;
+}
+.dsh-dcp-kv-row {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--dcp-line);
+  align-items: baseline;
+}
+.dsh-dcp-kv-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.dsh-dcp-kv-row:last-child {
+  padding-bottom: 0;
+}
+.dsh-dcp-kv dt {
+  margin: 0;
+  color: var(--dcp-ink-2);
+  font-size: var(--dcp-fs-sm);
+}
+.dsh-dcp-kv dd {
+  margin: 0;
+  font-size: var(--dcp-fs-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dsh-dcp-state-card {
+  padding: 24px 16px;
+}
+.dsh-dcp-state-title {
+  margin: 0 0 6px;
+  font-size: var(--dcp-fs-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.dsh-dcp-state-msg {
+  margin: 0;
+  font-size: var(--dcp-fs-sm);
+  color: var(--dcp-ink-2);
+  overflow-wrap: anywhere;
+}
+.dsh-dcp-state-actions {
+  margin-top: 12px;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dsh-dcp-skeleton {
+  margin-top: 14px;
+  display: grid;
+  gap: 8px;
+  max-width: 420px;
+}
+.dsh-dcp-skeleton span {
+  display: block;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--dcp-surface-2);
+}
+.dsh-dcp-hint {
+  margin: 0;
+  font-size: var(--dcp-fs-xs);
+  color: var(--dcp-ink-3);
+  line-height: 1.6;
+}
+.dsh-dcp-muted {
+  color: var(--dcp-ink-3);
+}
+.dsh-dcp-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--dcp-line-strong);
+  border-radius: var(--dcp-radius-md);
+  background: var(--dcp-surface);
+  color: var(--dcp-ink);
+  font-size: var(--dcp-fs-sm);
+  font-weight: 550;
+  line-height: 1.45;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dcp-motion) var(--dcp-ease), border-color var(--dcp-motion) var(--dcp-ease), color var(--dcp-motion) var(--dcp-ease);
+}
+.dsh-dcp-btn:hover:not(:disabled) {
+  background: var(--dcp-surface-2);
+}
+.dsh-dcp-btn:disabled {
+  background: var(--dcp-surface-2);
+  color: var(--dcp-ink-3);
+  border-color: var(--dcp-line);
+  cursor: not-allowed;
+}
+.dsh-dcp-btn-primary {
+  background: var(--dcp-accent);
+  border-color: var(--dcp-accent);
+  color: var(--dcp-accent-ink);
+}
+.dsh-dcp-btn-primary:hover:not(:disabled) {
+  background: var(--dcp-accent-hover);
+  border-color: var(--dcp-accent-hover);
+}
+.dsh-dcp-btn-primary:disabled {
+  background: var(--dcp-surface-2);
+  border-color: var(--dcp-line);
+  color: var(--dcp-ink-3);
+}
+.dsh-dcp-btn-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--dcp-ink-2);
+}
+.dsh-dcp-btn-quiet:hover:not(:disabled) {
+  background: var(--dcp-surface-2);
+  color: var(--dcp-ink);
+}
+.dsh-dcp-btn-quiet:disabled {
+  background: transparent;
+  border-color: transparent;
+  color: var(--dcp-ink-3);
+}
+.dsh-dcp-btn-sm {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: var(--dcp-fs-xs);
+}
+.dsh-dcp-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.dsh-dcp-preset-btn {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  min-width: 0;
+  padding: 9px 12px;
+  background: var(--dcp-surface);
+  border: 1px solid var(--dcp-line-strong);
+  border-radius: var(--dcp-radius-md);
+  color: var(--dcp-ink);
+  cursor: pointer;
+  transition: background-color var(--dcp-motion) var(--dcp-ease), border-color var(--dcp-motion) var(--dcp-ease), color var(--dcp-motion) var(--dcp-ease);
+}
+.dsh-dcp-preset-btn:hover:not(:disabled) {
+  background: var(--dcp-surface-2);
+}
+.dsh-dcp-preset-btn:disabled {
+  background: var(--dcp-surface-2);
+  border-color: var(--dcp-line);
+  color: var(--dcp-ink-3);
+  cursor: not-allowed;
+}
+.dsh-dcp-preset-name {
+  font-size: var(--dcp-fs-sm);
+  font-weight: 600;
+  line-height: 1.45;
+}
+.dsh-dcp-preset-hint {
+  font-size: var(--dcp-fs-xs);
+  color: var(--dcp-ink-3);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dsh-dcp-field-list {
+  display: grid;
+}
+.dsh-dcp-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 250px) minmax(130px, 170px);
+  gap: 4px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--dcp-line);
+  align-items: start;
+  min-width: 0;
+}
+.dsh-dcp-field-row:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+.dsh-dcp-field-row:last-child {
+  padding-bottom: 2px;
+}
+.dsh-dcp-field-info {
+  min-width: 0;
+}
+.dsh-dcp-field-name {
+  display: block;
+  font-size: var(--dcp-fs-sm);
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--dcp-ink);
+  letter-spacing: 0.02em;
+  margin-bottom: 2px;
+  overflow-wrap: anywhere;
+}
+.dsh-dcp-field-desc {
+  margin: 0;
+  font-size: var(--dcp-fs-sm);
+  color: var(--dcp-ink-3);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.dsh-dcp-field-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.dsh-dcp-field-control .dsh-dcp-input {
+  max-width: 240px;
+}
+.dsh-dcp-field-row.is-muted .dsh-dcp-field-name {
+  color: var(--dcp-ink-2);
+}
+.dsh-dcp-feedback {
+  font-size: var(--dcp-fs-xs);
+  line-height: 1.55;
+  min-height: 20px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.dsh-dcp-fb-err {
+  color: var(--dcp-danger);
+  font-weight: 550;
+}
+.dsh-dcp-input {
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--dcp-line-strong);
+  border-radius: var(--dcp-radius-md);
+  background: var(--dcp-surface);
+  color: var(--dcp-ink);
+  font-size: var(--dcp-fs-sm);
+  line-height: 1.5;
+  transition: border-color var(--dcp-motion) var(--dcp-ease), background-color var(--dcp-motion) var(--dcp-ease);
+  font-variant-numeric: tabular-nums;
+}
+.dsh-dcp-input:hover:not(:disabled) {
+  border-color: var(--dcp-ink-3);
+}
+.dsh-dcp-input:focus-visible {
+  outline: 2px solid var(--dcp-focus);
+  outline-offset: 1px;
+  border-color: var(--dcp-focus);
+}
+.dsh-dcp-input[aria-invalid="true"] {
+  border-color: var(--dcp-danger);
+  box-shadow: inset 0 0 0 1px var(--dcp-danger);
+}
+.dsh-dcp-input:disabled {
+  background: var(--dcp-surface-2);
+  color: var(--dcp-ink-3);
+  border-color: var(--dcp-line);
+  cursor: not-allowed;
+  opacity: 1;
+  -webkit-text-fill-color: var(--dcp-ink-3);
+}
+.dsh-dcp-input::placeholder {
+  color: var(--dcp-ink-3);
+  opacity: 1;
+}
+.dsh-dcp-range-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.dsh-dcp-range {
+  flex: 1 1 72px;
+  min-width: 0;
+  accent-color: var(--dcp-accent);
+  height: 34px;
+  cursor: pointer;
+}
+.dsh-dcp-range:disabled {
+  cursor: not-allowed;
+}
+.dsh-dcp-input-narrow {
+  width: 80px;
+  flex: none;
+}
+.dsh-dcp-percent {
+  flex: none;
+  min-width: 38px;
+  text-align: right;
+  font-size: var(--dcp-fs-xs);
+  color: var(--dcp-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.dsh-dcp-switch {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid var(--dcp-line-strong);
+  border-radius: 999px;
+  background: var(--dcp-surface);
+  color: var(--dcp-ink-2);
+  font-size: var(--dcp-fs-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  width: fit-content;
+  transition: background-color var(--dcp-motion) var(--dcp-ease), border-color var(--dcp-motion) var(--dcp-ease), color var(--dcp-motion) var(--dcp-ease);
+}
+.dsh-dcp-switch:hover:not(:disabled) {
+  border-color: var(--dcp-ink-3);
+}
+.dsh-dcp-switch-track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--dcp-surface-2);
+  border: 1px solid var(--dcp-line-strong);
+  flex: none;
+  display: block;
+  transition: background-color var(--dcp-motion) var(--dcp-ease), border-color var(--dcp-motion) var(--dcp-ease);
+}
+.dsh-dcp-switch-thumb {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--dcp-ink-3);
+  display: block;
+  transition: transform var(--dcp-motion) var(--dcp-ease), background-color var(--dcp-motion) var(--dcp-ease);
+}
+.dsh-dcp-switch.is-on {
+  background: var(--dcp-accent-soft);
+  border-color: var(--dcp-accent);
+  color: var(--dcp-accent);
+}
+.dsh-dcp-switch.is-on .dsh-dcp-switch-track {
+  background: var(--dcp-accent);
+  border-color: var(--dcp-accent);
+}
+.dsh-dcp-switch.is-on .dsh-dcp-switch-thumb {
+  transform: translateX(12px);
+  background: var(--dcp-accent-ink);
+}
+.dsh-dcp-switch:disabled {
+  background: var(--dcp-surface-2);
+  border-color: var(--dcp-line);
+  color: var(--dcp-ink-3);
+  cursor: not-allowed;
+}
+.dsh-dcp-switch:disabled .dsh-dcp-switch-thumb {
+  background: var(--dcp-ink-3);
+}
+.dsh-dcp-switch-text {
+  white-space: nowrap;
+}
+.dsh-dcp-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--dcp-surface-2);
+  border: 1px solid var(--dcp-line);
+  border-radius: var(--dcp-radius-md);
+  max-width: 100%;
+}
+.dsh-dcp-seg-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dcp-ink-2);
+  font-size: var(--dcp-fs-xs);
+  font-weight: 550;
+  line-height: 1.45;
+  padding: 4px 9px;
+  border-radius: var(--dcp-radius-sm);
+  min-height: 28px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dcp-motion) var(--dcp-ease), color var(--dcp-motion) var(--dcp-ease), border-color var(--dcp-motion) var(--dcp-ease);
+}
+.dsh-dcp-seg-btn:hover:not(:disabled) {
+  color: var(--dcp-ink);
+}
+.dsh-dcp-seg-btn.is-active {
+  background: var(--dcp-surface);
+  color: var(--dcp-ink);
+  border-color: var(--dcp-line);
+  font-weight: 650;
+}
+.dsh-dcp-seg-btn:disabled {
+  color: var(--dcp-ink-3);
+  cursor: not-allowed;
+}
+.dsh-dcp-tag-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.dsh-dcp-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 26px;
+  align-items: center;
+}
+.dsh-dcp-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  background: var(--dcp-bg);
+  border: 1px solid var(--dcp-line);
+  border-radius: var(--dcp-radius-sm);
+  padding: 1px 2px 1px 8px;
+  font-family: var(--dcp-font-mono);
+  font-size: var(--dcp-fs-xs);
+  letter-spacing: 0;
+  color: var(--dcp-ink);
+  max-width: 100%;
+}
+.dsh-dcp-tag > span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.dsh-dcp-tag-rm {
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--dcp-radius-sm);
+  background: transparent;
+  color: var(--dcp-ink-3);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+.dsh-dcp-tag-rm:hover:not(:disabled) {
+  background: var(--dcp-surface-2);
+  color: var(--dcp-danger);
+}
+.dsh-dcp-tag-rm:disabled {
+  color: var(--dcp-ink-3);
+  cursor: not-allowed;
+}
+.dsh-dcp-tag-empty {
+  font-size: var(--dcp-fs-xs);
+}
+.dsh-dcp-tag-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+  min-width: 0;
+}
+.dsh-dcp-tag-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: none;
+}
+.dsh-dcp-tag-add .dsh-dcp-btn {
+  flex: none;
+}
+.dsh-dcp-savebar {
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
+  margin-top: auto;
+  background: var(--dcp-surface);
+  border-top: 1px solid var(--dcp-line);
+}
+.dsh-dcp-savebar-inner {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 10px var(--dcp-pad-x);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.dsh-dcp-save-status {
+  margin: 0;
+  font-size: var(--dcp-fs-sm);
+  color: var(--dcp-ink-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: 1 1 200px;
+}
+.dsh-dcp-save-status[data-tone="ok"] {
+  color: var(--dcp-ok);
+  font-weight: 550;
+}
+.dsh-dcp-save-status[data-tone="err"] {
+  color: var(--dcp-danger);
+  font-weight: 550;
+}
+.dsh-dcp-save-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dsh-dcp-unavailable {
+  margin: 0;
+  padding: 16px var(--dcp-pad-x);
+  font-size: var(--dcp-fs-sm);
+  color: var(--dcp-ink-3);
+}
+@container dsh-dcp-panel (max-width: 900px) {
+  .dsh-dcp-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+@container dsh-dcp-panel (max-width: 680px) {
+  .dsh-dcp-field-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .dsh-dcp-field-control .dsh-dcp-input {
+    max-width: 100%;
+  }
+  .dsh-dcp-input-narrow {
+    width: 80px;
+  }
+  .dsh-dcp-feedback {
+    min-height: 16px;
+  }
+  .dsh-dcp-kv-row {
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 10px;
+  }
+  .dsh-dcp-card {
+    padding: 14px;
+  }
+  .dsh-dcp-metric-card {
+    padding: 10px 12px;
+  }
+  .dsh-dcp-metric-value {
+    font-size: var(--dcp-fs-md);
+  }
+  .dsh-dcp-presets {
+    grid-template-columns: 1fr;
+  }
+  .dsh-dcp-tag-add .dsh-dcp-btn {
+    flex: 1 1 auto;
+  }
+}
+@container dsh-dcp-topbar (max-width: 560px) {
+  .dsh-dcp-tabsbar-inner {
+    padding: 8px var(--dcp-pad-x);
+    gap: 6px 8px;
+  }
+  .dsh-dcp-tabs {
+    gap: 0;
+  }
+  .dsh-dcp-tab {
+    padding: 4px 9px;
+    font-size: var(--dcp-fs-xs);
+    min-height: 30px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh-dcp-panel *,
+  .dsh-dcp-panel *::before,
+  .dsh-dcp-panel *::after,
+  .dsh-dcp-cfg *,
+  .dsh-dcp-cfg *::before,
+  .dsh-dcp-cfg *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 `
 
@@ -731,7 +1306,7 @@ window.__ModuleLoader__.load({
     }
 
     function arrayEqual(a, b) {
-      if (a.length !== b.length) return false
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
       for (let i = 0; i < a.length; i += 1) {
         if (a[i] !== b[i]) return false
       }
@@ -803,6 +1378,20 @@ window.__ModuleLoader__.load({
         out[key] = draft[key] === undefined ? '' : String(draft[key])
       }
       return out
+    }
+
+    /** Normalize RFC4122-formatted/mixed host error shapes into one message string. */
+    function statsErrorMessage(result, err) {
+      if (err && typeof err.message === 'string' && err.message.length > 0) return err.message
+      if (result && typeof result === 'object') {
+        if (typeof result.error === 'string' && result.error.length > 0) return result.error
+        if (result.error && typeof result.error === 'object') {
+          if (typeof result.error.message === 'string' && result.error.message.length > 0) return result.error.message
+          if (typeof result.error.code === 'string' && result.error.code.length > 0) return result.error.code
+        }
+        if (typeof result.message === 'string' && result.message.length > 0) return result.message
+      }
+      return 'unknown error'
     }
 
     /** Validate a draft + raw numeric inputs, returning `{ errors, parsed }`. */
@@ -895,123 +1484,100 @@ window.__ModuleLoader__.load({
 
     function formatNumber(value) {
       const n = Number(value) || 0
-      return n.toLocaleString()
+      return n.toLocaleString('en-US')
     }
 
-    /** Toggle switch using host primitive when available, native accessible switch otherwise. */
-    function ToggleSwitch({ checked, disabled, label, onChange, testId }) {
-      if (HostSwitch) {
-        return h(HostSwitch, {
-          checked,
-          disabled,
-          'aria-label': label,
-          'data-testid': testId,
-          onChange: (next) => {
-            if (typeof next === 'boolean') onChange(next)
-            else onChange(!checked)
-          },
-        })
-      }
-      return h('button', {
-        type: 'button',
-        role: 'switch',
-        'aria-checked': checked ? 'true' : 'false',
-        'aria-label': label,
-        disabled,
-        'data-testid': testId,
-        className: 'dsh-dcp-switch',
-        onClick: () => { if (!disabled) onChange(!checked) },
-      }, h('span', { className: 'dsh-dcp-switch-thumb' }))
+    function pad2(n) {
+      return (n < 10 ? '0' : '') + n
     }
 
-    /** Button using host primitive when available, native button otherwise. */
-    function ActionButton({ variant, disabled, onClick, children, type, ariaLabel, testId }) {
-      const cls = variant === 'primary'
-        ? 'dsh-dcp-btn dsh-dcp-btn-primary'
-        : variant === 'ghost'
-          ? 'dsh-dcp-btn dsh-dcp-btn-ghost'
-          : 'dsh-dcp-btn'
-      if (HostButton) {
-        return h(HostButton, {
-          variant: variant === 'primary' ? 'primary' : variant === 'ghost' ? 'ghost' : 'outline',
-          size: 'sm',
-          type: type || 'button',
-          disabled,
-          'aria-label': ariaLabel,
-          'data-testid': testId,
-          onClick,
-        }, children)
-      }
-      return h('button', {
-        type: type || 'button',
-        disabled,
-        'aria-label': ariaLabel,
-        'data-testid': testId,
-        className: cls,
-        onClick,
-      }, children)
+    function formatClock(date) {
+      const d = date instanceof Date ? date : new Date(date)
+      if (Number.isNaN(d.getTime())) return '--:--:--'
+      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
     }
 
     /** Tag/chip editor for string lists (protectedTools, protectedFilePatterns). */
-    function TagEditor({ values, placeholder, disabled, onChange, t, extraAction }) {
+    function TagEditor({ fieldKey, values, placeholder, disabled, onChange, t }) {
       const [input, setInput] = useState('')
+      const inputRef = useRef(null)
+      const list = Array.isArray(values) ? values : []
+      const focusInput = () => {
+        const el = inputRef.current
+        if (el && typeof el.focus === 'function') {
+          try { el.focus() } catch (_e) { /* focus is best-effort */ }
+        }
+      }
       const commit = () => {
+        if (disabled) return
         const parts = input.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
         if (parts.length === 0) return
-        const next = [...values]
+        const next = list.slice()
         for (const p of parts) {
           if (!next.includes(p)) next.push(p)
         }
         onChange(next)
         setInput('')
       }
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-        h('div', { className: 'dsh-dcp-tags' },
-          values.length === 0
-            ? h('span', { className: 'dsh-dcp-muted' }, t('emptyTags'))
-            : values.map((tag) => h('span', { key: tag, className: 'dsh-dcp-tag' },
+      const showRestore = fieldKey === 'protectedTools' && !arrayEqual(list, DEFAULT_PROTECTED_TOOLS)
+      return h('div', { className: 'dsh-dcp-tag-editor' },
+        h('div', { className: 'dsh-dcp-tags', id: `dsh-dcp-tags-${fieldKey}` },
+          list.length === 0
+            ? h('span', { className: 'dsh-dcp-muted dsh-dcp-tag-empty' }, t('emptyTags'))
+            : list.map((tag) => h('span', { key: tag, className: 'dsh-dcp-tag' },
               h('span', null, tag),
               h('button', {
                 type: 'button',
                 disabled,
                 className: 'dsh-dcp-tag-rm',
                 'aria-label': formatTemplate(t('removeTag'), { tag }),
-                onClick: () => onChange(values.filter((item) => item !== tag)),
+                onClick: () => {
+                  if (disabled) return
+                  onChange(list.filter((item) => item !== tag))
+                  focusInput()
+                },
               }, '×'),
             )),
         ),
         h('div', { className: 'dsh-dcp-tag-add' },
           h('input', {
+            ref: inputRef,
             type: 'text',
             value: input,
             disabled,
             placeholder,
-            className: 'dsh-dcp-input dsh-dcp-input-wide',
+            'data-tag-input': fieldKey,
+            'aria-labelledby': `dsh-dcp-lbl-${fieldKey}`,
+            'aria-describedby': `dsh-dcp-desc-${fieldKey} dsh-dcp-fb-${fieldKey}`,
+            className: 'dsh-dcp-input dsh-dcp-tag-input',
             onChange: (e) => setInput(e.target.value),
             onKeyDown: (e) => {
-              if (e.key === 'Enter' && !e.nativeEvent?.isComposing) {
+              if (e.key === 'Enter' && !(e.nativeEvent && e.nativeEvent.isComposing)) {
                 e.preventDefault()
                 commit()
               }
             },
           }),
-          h(ActionButton, { disabled: disabled || input.trim().length === 0, onClick: commit }, t('addTag')),
-          extraAction || null,
+          h('button', {
+            type: 'button',
+            disabled: disabled || input.trim().length === 0,
+            className: 'dsh-dcp-btn',
+            onClick: commit,
+          }, t('addTag')),
+          showRestore
+            ? h('button', {
+              type: 'button',
+              disabled,
+              className: 'dsh-dcp-btn dsh-dcp-btn-quiet',
+              'data-tag-restore': fieldKey,
+              onClick: () => {
+                if (disabled) return
+                onChange(DEFAULT_PROTECTED_TOOLS.slice())
+                focusInput()
+              },
+            }, t('restoreDefaultTools'))
+            : null,
         ),
-      )
-    }
-
-    /** Segmented button group for small enum choices. */
-    function Segmented({ value, options, disabled, onChange, name }) {
-      return h('div', { className: 'dsh-dcp-seg', role: 'group', 'aria-label': name },
-        options.map((opt) => h('button', {
-          key: opt.value,
-          type: 'button',
-          disabled,
-          'data-active': value === opt.value ? 'true' : 'false',
-          className: 'dsh-dcp-seg-btn',
-          onClick: () => { if (!disabled) onChange(opt.value) },
-        }, opt.label)),
       )
     }
 
@@ -1021,21 +1587,54 @@ window.__ModuleLoader__.load({
       return forms && typeof forms.get === 'function' ? forms.get(ENTRY_ID) : undefined
     }
 
+    /** Three-column field row (info / control / feedback). */
+    function buildFieldRow({ fieldKey, label, desc, error, control, labelable, hidden, muted }) {
+      const rowProps = {
+        className: `dsh-dcp-field-row${muted ? ' is-muted' : ''}`,
+        'data-field-row': fieldKey,
+      }
+      if (hidden === true) rowProps.hidden = true
+      return h('div', rowProps,
+        h('div', { className: 'dsh-dcp-field-info' },
+          labelable
+            ? h('label', { className: 'dsh-dcp-field-name', htmlFor: `dsh-dcp-f-${fieldKey}` }, label)
+            : h('span', { className: 'dsh-dcp-field-name', id: `dsh-dcp-lbl-${fieldKey}` }, label),
+          desc
+            ? h('p', { className: 'dsh-dcp-field-desc', id: `dsh-dcp-desc-${fieldKey}` }, desc)
+            : null,
+        ),
+        h('div', { className: 'dsh-dcp-field-control' }, control),
+        h('div', {
+          id: `dsh-dcp-fb-${fieldKey}`,
+          className: `dsh-dcp-feedback${error ? ' dsh-dcp-fb-err' : ''}`,
+          role: 'status',
+          'aria-live': 'polite',
+        }, error || ''),
+      )
+    }
+
     /** Full interactive configuration page rendered in the sidebar panel. */
-    function DcpConfigPage({ t, state, mutate, connection }) {
+    function DcpConfigPage({ t, state, mutate, connection, header }) {
+      const tr = translatorOf(t)
       const acceptedValue = state && state.value && typeof state.value === 'object' ? state.value : {}
+      const stateRevision = state && state.revision !== undefined ? state.revision : undefined
       const writable = state ? state.writable !== false : false
 
+      const [activeTab, setActiveTab] = useState('status')
       const [draft, setDraft] = useState(() => normalizeConfig(acceptedValue))
       const [numInputs, setNumInputs] = useState(() => numericInputsOf(normalizeConfig(acceptedValue)))
       const [savePhase, setSavePhase] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
       const [saveError, setSaveError] = useState('')
-      const [advancedOpen, setAdvancedOpen] = useState(false)
-      const [stats, setStats] = useState({ status: 'loading', value: null })
+      const [stats, setStats] = useState({ status: 'loading', value: null, error: '' })
+      const [updatedAt, setUpdatedAt] = useState(null)
       const acceptedKeyRef = useRef('')
+      const tabsbarRef = useRef(null)
+      const tabsInnerRef = useRef(null)
+      const statusRef = useRef(null)
+      const tabRefs = useRef({})
 
-      // Sync draft when the host pushes a new accepted revision (unless user is mid-edit with dirty changes).
-      const serializedAccepted = JSON.stringify({ rev: state?.revision, val: acceptedValue })
+      // Sync draft when the host pushes a new accepted revision.
+      const serializedAccepted = JSON.stringify({ rev: stateRevision, val: acceptedValue })
       useEffect(() => {
         if (acceptedKeyRef.current === '') {
           acceptedKeyRef.current = serializedAccepted
@@ -1049,24 +1648,62 @@ window.__ModuleLoader__.load({
         }
       }, [serializedAccepted])
 
+      // Measure the sticky tab bar so scroll-padding clears wrapped tabs too.
+      useEffect(() => {
+        const bar = tabsInnerRef.current
+        if (!bar) return undefined
+        const rootEl = tabsbarRef.current && typeof tabsbarRef.current.closest === 'function'
+          ? tabsbarRef.current.closest('.dsh-dcp-panel')
+          : null
+        if (!rootEl) return undefined
+        const measure = () => {
+          try {
+            const style = rootEl.style
+            if (style && typeof style.setProperty === 'function') {
+              style.setProperty('--dsh-dcp-bar-h', `${bar.offsetHeight || 0}px`)
+            }
+          } catch (_e) { /* cosmetic measurement only */ }
+        }
+        measure()
+        if (typeof ResizeObserver === 'undefined') return undefined
+        const observer = new ResizeObserver(measure)
+        try { observer.observe(bar) } catch (_e) { return undefined }
+        return () => {
+          try { observer.disconnect() } catch (_e) { /* ignore */ }
+        }
+      }, [])
+
       const fetchStats = useCallback(async () => {
         const rpc = connection && connection.rpc && typeof connection.rpc.call === 'function'
           ? connection.rpc
           : null
         if (!rpc) {
-          setStats({ status: 'unavailable', value: null })
+          setStats({ status: 'unavailable', value: null, error: '' })
           return
         }
-        setStats((prev) => ({ status: 'loading', value: prev.value }))
+        setStats((prev) => ({ status: 'loading', value: prev ? prev.value : null, error: '' }))
         try {
           const result = await rpc.call('/api', STATS_RPC_METHOD, {})
           if (result && result.ok && result.value) {
-            setStats({ status: 'ok', value: result.value })
+            const value = result.value
+            const hasStats = value.stats && typeof value.stats === 'object' && !Array.isArray(value.stats)
+            if (hasStats) {
+              setStats({ status: 'ready', value, error: '' })
+            } else {
+              setStats({ status: 'empty', value: null, error: '' })
+            }
+            setUpdatedAt(Date.now())
           } else {
-            setStats({ status: 'unavailable', value: null })
+            const msg = statsErrorMessage(result, null)
+            setStats((prev) => (prev && prev.value
+              ? { status: 'stale', value: prev.value, error: msg }
+              : { status: 'failed', value: null, error: msg }))
           }
-        } catch (_err) {
-          setStats({ status: 'unavailable', value: null })
+        } catch (err) {
+          const msg = statsErrorMessage(null, err)
+          setStats((prev) => (prev && prev.value
+            ? { status: 'stale', value: prev.value, error: msg }
+            : { status: 'failed', value: null, error: msg }))
         }
       }, [connection])
 
@@ -1074,7 +1711,7 @@ window.__ModuleLoader__.load({
         void fetchStats()
       }, [fetchStats])
 
-      const validation = useMemo(() => validateDraft(draft, numInputs, t), [draft, numInputs, t])
+      const validation = useMemo(() => validateDraft(draft, numInputs, tr), [draft, numInputs, tr])
       const hasErrors = Object.keys(validation.errors).length > 0
       const ops = useMemo(() => (hasErrors ? [] : diffOps(acceptedValue, validation.parsed)), [hasErrors, acceptedValue, validation.parsed])
       const dirtyCount = ops.length
@@ -1092,6 +1729,7 @@ window.__ModuleLoader__.load({
       }
 
       const applyPreset = (presetKey) => {
+        if (!writable) return
         const preset = PRESETS[presetKey]
         if (!preset) return
         const next = { ...draft, ...preset }
@@ -1102,6 +1740,7 @@ window.__ModuleLoader__.load({
       }
 
       const handleResetDefaults = () => {
+        if (!writable) return
         const next = normalizeConfig({})
         setDraft(next)
         setNumInputs(numericInputsOf(next))
@@ -1109,565 +1748,586 @@ window.__ModuleLoader__.load({
         setSaveError('')
       }
 
+      const focusStatusIfLost = () => {
+        try {
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          const el = statusRef.current
+          if (el && typeof el.focus === 'function' && (!active || active === document.body)) {
+            el.focus({ preventScroll: true })
+          }
+        } catch (_e) { /* focus is best-effort */ }
+      }
+
       const handleDiscard = () => {
+        if (!writable) return
         const next = normalizeConfig(acceptedValue)
         setDraft(next)
         setNumInputs(numericInputsOf(next))
         setSavePhase('idle')
         setSaveError('')
+        focusStatusIfLost()
       }
 
       const handleSave = async () => {
         if (!writable || typeof mutate !== 'function') return
         if (hasErrors) {
           setSavePhase('error')
-          setSaveError(t('errFixValidation'))
+          setSaveError(tr('errFixValidation'))
           return
         }
         if (ops.length === 0) return
         setSavePhase('saving')
         setSaveError('')
         try {
-          const ok = await mutate(ops, state?.revision)
+          const ok = await mutate(ops, stateRevision)
           if (ok === false) {
             setSavePhase('error')
-            setSaveError(t('saveFailed'))
+            setSaveError(tr('saveFailed'))
           } else {
             setSavePhase('saved')
             void fetchStats()
+            focusStatusIfLost()
           }
         } catch (err) {
           setSavePhase('error')
-          setSaveError(err instanceof Error ? err.message : t('saveFailed'))
+          setSaveError(err instanceof Error && err.message ? err.message : tr('saveFailed'))
         }
       }
 
-      const thresholdVal = Number.isFinite(Number(numInputs.thresholdRatio)) ? Number(numInputs.thresholdRatio) : draft.thresholdRatio
-      const statsData = stats.value && stats.value.stats ? stats.value.stats : null
-      const perSession = stats.value && Array.isArray(stats.value.perSession) ? stats.value.perSession : []
+      const handleTabKey = (e, key) => {
+        if (!e || typeof e.key !== 'string') return
+        const idx = TAB_KEYS.indexOf(key)
+        let nextKey = null
+        if (e.key === 'ArrowRight') nextKey = TAB_KEYS[(idx + 1) % TAB_KEYS.length]
+        else if (e.key === 'ArrowLeft') nextKey = TAB_KEYS[(idx - 1 + TAB_KEYS.length) % TAB_KEYS.length]
+        else if (e.key === 'Home') nextKey = TAB_KEYS[0]
+        else if (e.key === 'End') nextKey = TAB_KEYS[TAB_KEYS.length - 1]
+        if (!nextKey) return
+        if (typeof e.preventDefault === 'function') e.preventDefault()
+        setActiveTab(nextKey)
+        const els = tabRefs.current || {}
+        const el = els[nextKey]
+        if (el && typeof el.focus === 'function') {
+          try { el.focus() } catch (_e) { /* ignore */ }
+        }
+      }
 
-      return h('div', { className: 'dsh-dcp-cfg', 'data-dcp-config-page': '' },
-        // Live Stats Card
-        h('section', { className: 'dsh-dcp-card', 'data-section': 'stats' },
-          h('div', { className: 'dsh-dcp-card-head' },
-            h('h4', { className: 'dsh-dcp-title' }, t('statsTitle')),
-            h(ActionButton, {
-              disabled: stats.status === 'loading',
-              onClick: () => { void fetchStats() },
-              testId: 'dcp-stats-refresh',
-            }, stats.status === 'loading' ? t('statsRefreshing') : t('statsRefresh')),
-          ),
-          statsData
-            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-              h('div', { className: 'dsh-dcp-metrics' },
-                h('div', { className: 'dsh-dcp-metric' },
-                  h('span', { className: 'dsh-dcp-metric-label' }, t('statsCompactions')),
-                  h('span', { className: 'dsh-dcp-metric-value' }, formatNumber(statsData.compactions)),
-                ),
-                h('div', { className: 'dsh-dcp-metric' },
-                  h('span', { className: 'dsh-dcp-metric-label' }, t('statsShadowed')),
-                  h('span', { className: 'dsh-dcp-metric-value' }, formatNumber(statsData.shadowedTokens)),
-                ),
-                h('div', { className: 'dsh-dcp-metric' },
-                  h('span', { className: 'dsh-dcp-metric-label' }, t('statsPruned')),
-                  h('span', { className: 'dsh-dcp-metric-value' }, `${formatNumber(statsData.prunedTools)} / ${formatNumber(statsData.prunedTokens)}`),
-                ),
-                h('div', { className: 'dsh-dcp-metric' },
-                  h('span', { className: 'dsh-dcp-metric-label' }, t('statsAvoided')),
-                  h('span', { className: 'dsh-dcp-metric-value' }, formatNumber(statsData.compactions)),
-                ),
-              ),
-              perSession.length > 0
-                ? h('div', { className: 'dsh-dcp-sessions' },
-                  h('span', { className: 'dsh-dcp-muted' }, `${t('statsSessions')}:`),
-                  perSession.slice(0, 8).map((item) => h('span', { key: item.id, className: 'dsh-dcp-badge' },
-                    `${item.id} · ${item.compactions}× · ~${formatNumber(item.shadowedTokens)}`,
-                  )),
-                )
-                : null,
-              h('span', { className: 'dsh-dcp-muted' },
-                `${t('statsLastAt')}: ${statsData.lastAt ? new Date(statsData.lastAt).toLocaleString() : t('statsNever')}`,
-              ),
-            )
-            : h('p', { className: 'dsh-dcp-desc' }, t('statsUnavailable')),
-        ),
+      const describedBy = (key, hasDesc) => (hasDesc
+        ? `dsh-dcp-desc-${key} dsh-dcp-fb-${key}`
+        : `dsh-dcp-fb-${key}`)
 
-        // Quick Presets Card
-        h('section', { className: 'dsh-dcp-card', 'data-section': 'presets' },
-          h('h4', { className: 'dsh-dcp-title' }, t('presetsTitle')),
-          h('div', { className: 'dsh-dcp-presets' },
-            [
-              ['recommended', 'presetRecommended', 'presetRecommendedHint'],
-              ['aggressive', 'presetAggressive', 'presetAggressiveHint'],
-              ['conservative', 'presetConservative', 'presetConservativeHint'],
-            ].map(([key, nameKey, hintKey]) => h('button', {
-              key,
-              type: 'button',
-              disabled: !writable,
-              'data-preset': key,
-              className: 'dsh-dcp-preset-btn',
-              onClick: () => applyPreset(key),
-            },
-            h('span', { className: 'dsh-dcp-preset-name' }, t(nameKey)),
-            h('span', { className: 'dsh-dcp-preset-hint' }, t(hintKey)),
-            )),
-          ),
-        ),
+      const numberInput = (key, opts) => {
+        const error = validation.errors[key]
+        const props = {
+          id: `dsh-dcp-f-${key}`,
+          'data-field': key,
+          type: 'number',
+          min: opts.min,
+          step: opts.step,
+          disabled: opts.disabled === undefined ? !writable : opts.disabled,
+          'aria-invalid': error ? 'true' : 'false',
+          'aria-describedby': describedBy(key, opts.hasDesc !== false),
+          value: numInputs[key],
+          className: opts.className ? `dsh-dcp-input ${opts.className}` : 'dsh-dcp-input',
+          onChange: (e) => setNumField(key, e.target.value),
+        }
+        if (opts.max !== undefined) props.max = opts.max
+        if (opts.placeholder) props.placeholder = opts.placeholder
+        return h('input', props)
+      }
 
-        // Section 1: Triggers
-        h('section', { className: 'dsh-dcp-card', 'data-section': 'triggers' },
-          h('div', null,
-            h('h4', { className: 'dsh-dcp-title' }, t('sectionTriggers')),
-            h('p', { className: 'dsh-dcp-desc' }, t('sectionTriggersDesc')),
-          ),
-          // thresholdRatio
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-thresholdRatio' }, t('thresholdRatio')),
-              h('p', { className: 'dsh-dcp-hint' }, t('thresholdRatioHint')),
-              validation.errors.thresholdRatio ? h('p', { className: 'dsh-dcp-err' }, validation.errors.thresholdRatio) : null,
-            ),
-            h('div', { className: 'dsh-dcp-control' },
+      const numberField = (key, labelKey, descKey, opts) => {
+        const label = tr(labelKey)
+        const desc = descKey ? tr(descKey) : undefined
+        const error = validation.errors[key]
+        const control = opts && opts.ratio
+          ? (() => {
+            const tvRaw = Number(numInputs.thresholdRatio)
+            const tv = Number.isFinite(tvRaw) ? tvRaw : draft.thresholdRatio
+            const rangeVal = Math.min(1, Math.max(0.05, tv || 0.8))
+            return h('div', { className: 'dsh-dcp-range-row' },
               h('input', {
+                id: `dsh-dcp-range-${key}`,
                 type: 'range',
                 min: 0.05,
                 max: 1,
                 step: 0.05,
                 disabled: !writable,
-                value: Math.min(1, Math.max(0.05, thresholdVal || 0.8)),
+                value: rangeVal,
+                'aria-label': label,
+                'aria-describedby': describedBy(key, true),
                 className: 'dsh-dcp-range',
-                onChange: (e) => setNumField('thresholdRatio', e.target.value),
-              }),
-              h('input', {
-                id: 'dcp-thresholdRatio',
-                'data-field': 'thresholdRatio',
-                type: 'number',
-                min: 0.05,
-                max: 1,
-                step: 0.05,
-                disabled: !writable,
-                'aria-invalid': validation.errors.thresholdRatio ? 'true' : 'false',
-                value: numInputs.thresholdRatio,
-                className: 'dsh-dcp-input',
-                style: { width: '80px' },
-                onChange: (e) => setNumField('thresholdRatio', e.target.value),
-              }),
-              h('span', { className: 'dsh-dcp-muted', style: { width: '38px', textAlign: 'right' } }, `${Math.round((thresholdVal || 0) * 100)}%`),
-            ),
-          ),
-          // headroomTokens
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-headroomTokens' }, t('headroomTokens')),
-              h('p', { className: 'dsh-dcp-hint' }, t('headroomTokensHint')),
-              validation.errors.headroomTokens ? h('p', { className: 'dsh-dcp-err' }, validation.errors.headroomTokens) : null,
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h('input', {
-                id: 'dcp-headroomTokens',
-                'data-field': 'headroomTokens',
-                type: 'number',
-                min: 0,
-                step: 1024,
-                disabled: !writable,
-                'aria-invalid': validation.errors.headroomTokens ? 'true' : 'false',
-                value: numInputs.headroomTokens,
-                className: 'dsh-dcp-input',
-                onChange: (e) => setNumField('headroomTokens', e.target.value),
-              }),
-            ),
-          ),
-          // retainRatio
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-retainRatio' }, t('retainRatio')),
-              h('p', { className: 'dsh-dcp-hint' }, t('retainRatioHint')),
-              validation.errors.retainRatio ? h('p', { className: 'dsh-dcp-err' }, validation.errors.retainRatio) : null,
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h('input', {
-                id: 'dcp-retainRatio',
-                'data-field': 'retainRatio',
-                type: 'number',
-                min: 0,
-                max: 0.95,
-                step: 0.01,
-                disabled: !writable,
-                'aria-invalid': validation.errors.retainRatio ? 'true' : 'false',
-                value: numInputs.retainRatio,
-                className: 'dsh-dcp-input',
-                onChange: (e) => setNumField('retainRatio', e.target.value),
-              }),
-            ),
-          ),
-          // retainTokens (optional)
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-retainTokens' }, t('retainTokens')),
-              h('p', { className: 'dsh-dcp-hint' }, t('retainTokensHint')),
-              validation.errors.retainTokens ? h('p', { className: 'dsh-dcp-err' }, validation.errors.retainTokens) : null,
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h('input', {
-                id: 'dcp-retainTokens',
-                'data-field': 'retainTokens',
-                type: 'number',
-                min: 0,
-                step: 512,
-                disabled: !writable,
-                placeholder: t('retainTokensPlaceholder'),
-                'aria-invalid': validation.errors.retainTokens ? 'true' : 'false',
-                value: numInputs.retainTokens,
-                className: 'dsh-dcp-input',
-                onChange: (e) => setNumField('retainTokens', e.target.value),
-              }),
-            ),
-          ),
-          // roundInterval
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-roundInterval' }, t('roundInterval')),
-              h('p', { className: 'dsh-dcp-hint' }, t('roundIntervalHint')),
-              validation.errors.roundInterval ? h('p', { className: 'dsh-dcp-err' }, validation.errors.roundInterval) : null,
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h('input', {
-                id: 'dcp-roundInterval',
-                'data-field': 'roundInterval',
-                type: 'number',
-                min: 0,
-                step: 1,
-                disabled: !writable,
-                'aria-invalid': validation.errors.roundInterval ? 'true' : 'false',
-                value: numInputs.roundInterval,
-                className: 'dsh-dcp-input',
-                onChange: (e) => setNumField('roundInterval', e.target.value),
-              }),
-            ),
-          ),
-          // onModelSwitch
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('onModelSwitch')),
-              h('p', { className: 'dsh-dcp-hint' }, t('onModelSwitchHint')),
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h(Segmented, {
-                name: 'onModelSwitch',
-                value: draft.onModelSwitch,
-                disabled: !writable,
-                options: [
-                  { value: 'notice', label: t('switchNotice') },
-                  { value: 'auto', label: t('switchAuto') },
-                  { value: 'off', label: t('switchOff') },
-                ],
-                onChange: (val) => setField('onModelSwitch', val),
-              }),
-            ),
-          ),
-          // modelSwitchMinTokens
-          h('div', { className: 'dsh-dcp-field', style: draft.onModelSwitch === 'off' ? { opacity: 0.55 } : undefined },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-modelSwitchMinTokens' }, t('modelSwitchMinTokens')),
-              h('p', { className: 'dsh-dcp-hint' }, t('modelSwitchMinTokensHint')),
-              validation.errors.modelSwitchMinTokens ? h('p', { className: 'dsh-dcp-err' }, validation.errors.modelSwitchMinTokens) : null,
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h('input', {
-                id: 'dcp-modelSwitchMinTokens',
-                'data-field': 'modelSwitchMinTokens',
-                type: 'number',
-                min: 0,
-                step: 1024,
-                disabled: !writable || draft.onModelSwitch === 'off',
-                'aria-invalid': validation.errors.modelSwitchMinTokens ? 'true' : 'false',
-                value: numInputs.modelSwitchMinTokens,
-                className: 'dsh-dcp-input',
-                onChange: (e) => setNumField('modelSwitchMinTokens', e.target.value),
-              }),
-            ),
-          ),
-        ),
-
-        // Section 2: Pruning & Summarizer
-        h('section', { className: 'dsh-dcp-card', 'data-section': 'pruning' },
-          h('div', null,
-            h('h4', { className: 'dsh-dcp-title' }, t('sectionPruning')),
-            h('p', { className: 'dsh-dcp-desc' }, t('sectionPruningDesc')),
-          ),
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('pruneBeforeCompact')),
-              h('p', { className: 'dsh-dcp-hint' }, t('pruneBeforeCompactHint')),
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h(ToggleSwitch, {
-                checked: draft.pruneBeforeCompact,
-                disabled: !writable,
-                label: t('pruneBeforeCompact'),
-                testId: 'dcp-switch-pruneBeforeCompact',
-                onChange: (val) => setField('pruneBeforeCompact', val),
-              }),
-            ),
-          ),
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('dedup')),
-              h('p', { className: 'dsh-dcp-hint' }, t('dedupHint')),
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h(ToggleSwitch, {
-                checked: draft.dedup,
-                disabled: !writable,
-                label: t('dedup'),
-                testId: 'dcp-switch-dedup',
-                onChange: (val) => setField('dedup', val),
-              }),
-            ),
-          ),
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('purgeErrors')),
-              h('p', { className: 'dsh-dcp-hint' }, t('purgeErrorsHint')),
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h(ToggleSwitch, {
-                checked: draft.purgeErrors,
-                disabled: !writable,
-                label: t('purgeErrors'),
-                testId: 'dcp-switch-purgeErrors',
-                onChange: (val) => setField('purgeErrors', val),
-              }),
-            ),
-          ),
-          draft.purgeErrors
-            ? h('div', { className: 'dsh-dcp-field' },
-              h('div', { className: 'dsh-dcp-field-meta' },
-                h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-purgeErrorTurns' }, t('purgeErrorTurns')),
-                h('p', { className: 'dsh-dcp-hint' }, t('purgeErrorTurnsHint')),
-                validation.errors.purgeErrorTurns ? h('p', { className: 'dsh-dcp-err' }, validation.errors.purgeErrorTurns) : null,
-              ),
-              h('div', { className: 'dsh-dcp-control' },
-                h('input', {
-                  id: 'dcp-purgeErrorTurns',
-                  'data-field': 'purgeErrorTurns',
-                  type: 'number',
-                  min: 0,
-                  step: 1,
-                  disabled: !writable,
-                  'aria-invalid': validation.errors.purgeErrorTurns ? 'true' : 'false',
-                  value: numInputs.purgeErrorTurns,
-                  className: 'dsh-dcp-input',
-                  onChange: (e) => setNumField('purgeErrorTurns', e.target.value),
-                }),
-              ),
-            )
-            : null,
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('language')),
-              h('p', { className: 'dsh-dcp-hint' }, t('languageHint')),
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h(Segmented, {
-                name: 'language',
-                value: draft.language,
-                disabled: !writable,
-                options: [
-                  { value: 'zh', label: t('langZh') },
-                  { value: 'en', label: t('langEn') },
-                ],
-                onChange: (val) => setField('language', val),
-              }),
-            ),
-          ),
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('tokenEstimate')),
-              h('p', { className: 'dsh-dcp-hint' }, t('tokenEstimateHint')),
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h(Segmented, {
-                name: 'tokenEstimate',
-                value: draft.tokenEstimate,
-                disabled: !writable,
-                options: [
-                  { value: 'cjk', label: t('estimateCjk') },
-                  { value: 'ascii', label: t('estimateAscii') },
-                ],
-                onChange: (val) => setField('tokenEstimate', val),
-              }),
-            ),
-          ),
-          h('div', { className: 'dsh-dcp-field' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('notice')),
-              h('p', { className: 'dsh-dcp-hint' }, t('noticeHint')),
-            ),
-            h('div', { className: 'dsh-dcp-control' },
-              h(ToggleSwitch, {
-                checked: draft.notice,
-                disabled: !writable,
-                label: t('notice'),
-                testId: 'dcp-switch-notice',
-                onChange: (val) => setField('notice', val),
-              }),
-            ),
-          ),
-        ),
-
-        // Section 3: Density & Protection
-        h('section', { className: 'dsh-dcp-card', 'data-section': 'density' },
-          h('div', null,
-            h('h4', { className: 'dsh-dcp-title' }, t('sectionDensity')),
-            h('p', { className: 'dsh-dcp-desc' }, t('sectionDensityDesc')),
-          ),
-          h('div', { className: 'dsh-dcp-grid-3' },
-            [
-              ['maxItems', 'maxItems', 'maxItemsHint'],
-              ['maxItemChars', 'maxItemChars', 'maxItemCharsHint'],
-              ['maxSummaryTokens', 'maxSummaryTokens', 'maxSummaryTokensHint'],
-            ].map(([key, labelKey, hintKey]) => h('div', { key, className: 'dsh-dcp-mini-field' },
-              h('label', { className: 'dsh-dcp-label', htmlFor: `dcp-${key}` }, t(labelKey)),
-              h('input', {
-                id: `dcp-${key}`,
-                'data-field': key,
-                type: 'number',
-                min: 1,
-                step: 1,
-                disabled: !writable,
-                'aria-invalid': validation.errors[key] ? 'true' : 'false',
-                value: numInputs[key],
-                className: 'dsh-dcp-input',
                 onChange: (e) => setNumField(key, e.target.value),
               }),
-              validation.errors[key]
-                ? h('p', { className: 'dsh-dcp-err' }, validation.errors[key])
-                : h('p', { className: 'dsh-dcp-hint' }, t(hintKey)),
-            )),
-          ),
-          h('div', { className: 'dsh-dcp-field dsh-dcp-field-col' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('protectedTools')),
-              h('p', { className: 'dsh-dcp-hint' }, t('protectedToolsHint')),
-            ),
-            h(TagEditor, {
-              values: draft.protectedTools,
-              placeholder: t('protectedToolsPlaceholder'),
-              disabled: !writable,
-              t,
-              onChange: (next) => setField('protectedTools', next),
-              extraAction: h(ActionButton, {
-                variant: 'ghost',
-                disabled: !writable || arrayEqual(draft.protectedTools, DEFAULT_PROTECTED_TOOLS),
-                onClick: () => setField('protectedTools', [...DEFAULT_PROTECTED_TOOLS]),
-              }, t('restoreDefaultTools')),
-            }),
-          ),
-          h('div', { className: 'dsh-dcp-field dsh-dcp-field-col' },
-            h('div', { className: 'dsh-dcp-field-meta' },
-              h('span', { className: 'dsh-dcp-label' }, t('protectedFilePatterns')),
-              h('p', { className: 'dsh-dcp-hint' }, t('protectedFilePatternsHint')),
-            ),
-            h(TagEditor, {
-              values: draft.protectedFilePatterns,
-              placeholder: t('protectedFilePlaceholder'),
-              disabled: !writable,
-              t,
-              onChange: (next) => setField('protectedFilePatterns', next),
-            }),
-          ),
-        ),
+              numberInput(key, { min: 0.05, max: 1, step: 0.05, className: 'dsh-dcp-input-narrow' }),
+              h('span', { className: 'dsh-dcp-percent' }, `${Math.round((tvRaw || 0) * 100)}%`),
+            )
+          })()
+          : numberInput(key, opts)
+        return buildFieldRow({
+          fieldKey: key,
+          label,
+          desc,
+          error,
+          control,
+          labelable: true,
+          muted: Boolean(opts && opts.muted),
+        })
+      }
 
-        // Section 4: Advanced (collapsible)
-        h('section', { className: 'dsh-dcp-card', 'data-section': 'advanced' },
+      const switchField = (key, labelKey, descKey) => {
+        const label = tr(labelKey)
+        const on = draft[key] === true
+        const error = validation.errors[key]
+        const control = h('button', {
+          id: `dsh-dcp-f-${key}`,
+          type: 'button',
+          role: 'switch',
+          className: `dsh-dcp-switch${on ? ' is-on' : ''}`,
+          'aria-checked': on,
+          'aria-labelledby': `dsh-dcp-lbl-${key}`,
+          'aria-describedby': describedBy(key, true),
+          disabled: !writable,
+          'data-testid': `dcp-switch-${key}`,
+          onClick: () => {
+            if (!writable) return
+            setField(key, !on)
+          },
+        },
+          h('span', { className: 'dsh-dcp-switch-track', 'aria-hidden': 'true' },
+            h('span', { className: 'dsh-dcp-switch-thumb' }),
+          ),
+          h('span', { className: 'dsh-dcp-switch-text' }, on ? tr('pruneOn') : tr('pruneOff')),
+        )
+        return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false })
+      }
+
+      const segField = (key, labelKey, descKey, options) => {
+        const label = tr(labelKey)
+        const error = validation.errors[key]
+        const value = draft[key]
+        const control = h('div', {
+          id: `dsh-dcp-f-${key}`,
+          className: 'dsh-dcp-seg',
+          role: 'group',
+          'aria-labelledby': `dsh-dcp-lbl-${key}`,
+          'aria-describedby': describedBy(key, true),
+        }, options.map((opt) => {
+          const active = value === opt.value
+          return h('button', {
+            key: opt.value,
+            type: 'button',
+            className: `dsh-dcp-seg-btn${active ? ' is-active' : ''}`,
+            'data-value': opt.value,
+            'data-active': active ? 'true' : 'false',
+            'aria-pressed': active ? 'true' : 'false',
+            disabled: !writable,
+            onClick: () => {
+              if (!writable) return
+              setField(key, opt.value)
+            },
+          }, tr(opt.labelKey))
+        }))
+        return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false })
+      }
+
+      const tagField = (key, labelKey, descKey, placeholderKey) => {
+        const label = tr(labelKey)
+        const error = validation.errors[key]
+        const control = h(TagEditor, {
+          key: `${key}-editor`,
+          fieldKey: key,
+          values: draft[key],
+          placeholder: tr(placeholderKey),
+          disabled: !writable,
+          t: tr,
+          onChange: (next) => setField(key, next),
+        })
+        return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false })
+      }
+
+      const statsStatus = stats && typeof stats.status === 'string' ? stats.status : 'loading'
+      const statsData = stats && stats.value && stats.value.stats &&
+        typeof stats.value.stats === 'object' && !Array.isArray(stats.value.stats)
+        ? stats.value.stats
+        : null
+      const perSession = stats && stats.value && Array.isArray(stats.value.perSession)
+        ? stats.value.perSession
+        : []
+      const updatedClock = updatedAt ? formatClock(new Date(updatedAt)) : '--:--:--'
+      const statsErrorMsg = stats && stats.error ? stats.error : ''
+      const errorText = formatTemplate(tr('statsLoadFailed'), { msg: statsErrorMsg })
+
+      const metricCard = (labelKey, value) => h('div', { className: 'dsh-dcp-metric-card' },
+        h('p', { className: 'dsh-dcp-metric-label' }, tr(labelKey)),
+        h('p', { className: 'dsh-dcp-metric-value' }, value),
+      )
+
+      const staleBanner = statsStatus === 'stale'
+        ? h('div', { className: 'dsh-dcp-stale-banner', role: 'alert' },
+          h('svg', {
+            width: 15,
+            height: 15,
+            viewBox: '0 0 16 16',
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.5,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          },
+            h('path', { d: 'M8 2.2 14 13H2L8 2.2z' }),
+            h('path', { d: 'M8 6.4v3.2M8 11.4h.01' }),
+          ),
+          h('span', null, errorText),
           h('button', {
             type: 'button',
-            className: 'dsh-dcp-details-toggle',
-            'aria-expanded': advancedOpen ? 'true' : 'false',
-            onClick: () => setAdvancedOpen((prev) => !prev),
-          }, `${advancedOpen ? '▾' : '▸'} ${t('sectionAdvanced')}`),
-          advancedOpen
-            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-              h('p', { className: 'dsh-dcp-desc' }, t('sectionAdvancedDesc')),
-              h('div', { className: 'dsh-dcp-field' },
-                h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-compactionRetries' }, t('compactionRetries')),
-                h('input', {
-                  id: 'dcp-compactionRetries',
-                  'data-field': 'compactionRetries',
-                  type: 'number',
-                  min: 0,
-                  step: 1,
-                  disabled: !writable,
-                  value: numInputs.compactionRetries,
-                  className: 'dsh-dcp-input',
-                  onChange: (e) => setNumField('compactionRetries', e.target.value),
-                }),
-              ),
-              h('div', { className: 'dsh-dcp-field' },
-                h('label', { className: 'dsh-dcp-label', htmlFor: 'dcp-maxOverflowRetries' }, t('maxOverflowRetries')),
-                h('input', {
-                  id: 'dcp-maxOverflowRetries',
-                  'data-field': 'maxOverflowRetries',
-                  type: 'number',
-                  min: 0,
-                  step: 1,
-                  disabled: !writable,
-                  value: numInputs.maxOverflowRetries,
-                  className: 'dsh-dcp-input',
-                  onChange: (e) => setNumField('maxOverflowRetries', e.target.value),
-                }),
-              ),
-            )
-            : null,
-        ),
+            className: 'dsh-dcp-btn dsh-dcp-btn-sm',
+            'data-testid': 'dcp-stats-retry',
+            onClick: () => { void fetchStats() },
+          }, tr('statsRetry')),
+        )
+        : null
 
-        // Sticky Save Footer
-        h('div', { className: 'dsh-dcp-footer', 'data-footer': 'save' },
-          h('p', {
-            className: 'dsh-dcp-status',
-            role: 'status',
-            'data-tone': savePhase === 'saved' ? 'ok' : savePhase === 'error' ? 'err' : 'neutral',
-          },
-          !writable
-            ? t('readOnly')
-            : savePhase === 'saved'
-              ? t('saved')
-              : savePhase === 'error'
-                ? saveError
-                : hasErrors
-                  ? t('errFixValidation')
-                  : dirtyCount > 0
-                    ? formatTemplate(t('dirtyHint'), { count: dirtyCount })
-                    : t('cleanHint'),
-          ),
-          h('div', { className: 'dsh-dcp-actions' },
-            h(ActionButton, {
-              variant: 'ghost',
-              disabled: !writable,
-              onClick: handleResetDefaults,
-              testId: 'dcp-reset-defaults',
-            }, t('resetDefaults')),
-            dirtyCount > 0
-              ? h(ActionButton, {
-                disabled: !writable || savePhase === 'saving',
-                onClick: handleDiscard,
-                testId: 'dcp-discard',
-              }, t('discard'))
-              : null,
-            h(ActionButton, {
-              variant: 'primary',
-              disabled: !writable || hasErrors || dirtyCount === 0 || savePhase === 'saving',
-              onClick: () => { void handleSave() },
-              testId: 'dcp-save',
-            }, savePhase === 'saving' ? t('saving') : t('save')),
+      const statsBody = (() => {
+        if (statsStatus === 'loading') {
+          return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-stats-state': 'loading' },
+            h('p', { className: 'dsh-dcp-state-msg' }, tr('statsLoading')),
+            h('div', { className: 'dsh-dcp-skeleton', 'aria-hidden': 'true' },
+              h('span'), h('span'), h('span'),
+            ),
+          )
+        }
+        if (statsStatus === 'empty') {
+          return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-stats-state': 'empty' },
+            h('p', { className: 'dsh-dcp-state-title' }, tr('statsEmptyTitle')),
+            h('p', { className: 'dsh-dcp-state-msg' }, tr('statsEmptyDesc')),
+            h('div', { className: 'dsh-dcp-state-actions' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-dcp-btn',
+                'data-testid': 'dcp-stats-reload',
+                onClick: () => { void fetchStats() },
+              }, tr('statsReload')),
+            ),
+          )
+        }
+        if (statsStatus === 'failed') {
+          return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-stats-state': 'failed' },
+            h('p', { className: 'dsh-dcp-state-title' }, errorText),
+            h('p', { className: 'dsh-dcp-state-msg' }, tr('statsLoadFailedHint')),
+            h('div', { className: 'dsh-dcp-state-actions' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-dcp-btn',
+                'data-testid': 'dcp-stats-retry',
+                onClick: () => { void fetchStats() },
+              }, tr('statsRetry')),
+            ),
+          )
+        }
+        if (statsStatus === 'unavailable') {
+          return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-stats-state': 'unavailable' },
+            h('p', { className: 'dsh-dcp-state-msg' }, tr('statsUnavailable')),
+          )
+        }
+        if ((statsStatus === 'ready' || statsStatus === 'stale') && statsData) {
+          return h('div', { className: 'dsh-dcp-status-ready', 'data-stats-state': statsStatus },
+            h('div', { className: 'dsh-dcp-metrics' },
+              metricCard('statsCompactions', formatNumber(statsData.compactions)),
+              metricCard('statsShadowed', formatNumber(statsData.shadowedTokens)),
+              metricCard('statsPruned', `${formatNumber(statsData.prunedTools)} / ${formatNumber(statsData.prunedTokens)}`),
+            ),
+            h('section', { className: 'dsh-dcp-card' },
+              h('div', { className: 'dsh-dcp-card-head' },
+                h('h2', { className: 'dsh-dcp-card-title' }, tr('statsSessions')),
+              ),
+              perSession.length === 0
+                ? h('p', { className: 'dsh-dcp-state-msg dsh-dcp-muted' }, tr('statsSessionsEmpty'))
+                : h('ul', { className: 'dsh-dcp-session-list' },
+                  perSession.slice(0, 8).map((item, index) => h('li', {
+                    key: item && item.id !== undefined ? String(item.id) : `session-${index}`,
+                    className: 'dsh-dcp-session-badge',
+                  }, `${item && item.id !== undefined ? item.id : '?'} · ${item && item.compactions !== undefined ? item.compactions : 0}× · ~${formatNumber(item && item.shadowedTokens)}`)),
+                ),
+              perSession.length > 8
+                ? h('p', { className: 'dsh-dcp-hint dsh-dcp-session-overflow' },
+                  formatTemplate(tr('statsSessionsOverflow'), { count: perSession.length - 8 }))
+                : null,
+              h('dl', { className: 'dsh-dcp-kv dsh-dcp-detail-kv' },
+                h('div', { className: 'dsh-dcp-kv-row' },
+                  h('dt', null, tr('statsLastAt')),
+                  h('dd', null, statsData.lastAt
+                    ? new Date(statsData.lastAt).toLocaleString()
+                    : tr('statsNever')),
+                ),
+              ),
+            ),
+          )
+        }
+        return null
+      })()
+
+      const statusSection = h('section', {
+        className: 'dsh-dcp-tabpanel',
+        role: 'tabpanel',
+        id: 'dsh-dcp-panel-status',
+        'data-tab-panel': 'status',
+        'aria-labelledby': 'dsh-dcp-tab-status',
+        'data-section': 'stats',
+        'aria-label': tr('statsTitle'),
+        hidden: activeTab !== 'status' ? true : undefined,
+      },
+        h('div', { className: 'dsh-dcp-status-top' },
+          h('div', { className: 'dsh-dcp-status-toolbar' },
+            h('span', { className: 'dsh-dcp-updated' },
+              tr('lastUpdated'), ' ',
+              h('time', null, updatedClock),
+            ),
+            statsStatus === 'unavailable'
+              ? null
+              : h('button', {
+                type: 'button',
+                className: 'dsh-dcp-btn dsh-dcp-btn-sm',
+                disabled: statsStatus === 'loading',
+                'data-testid': 'dcp-stats-refresh',
+                onClick: () => { void fetchStats() },
+              }, statsStatus === 'loading' ? tr('statsRefreshing') : tr('statsRefresh')),
           ),
         ),
+        staleBanner,
+        statsBody,
+      )
+
+      const presetsSection = h('section', { className: 'dsh-dcp-card', 'data-section': 'presets' },
+        h('div', { className: 'dsh-dcp-card-head' },
+          h('h2', { className: 'dsh-dcp-card-title' }, tr('presetsTitle')),
+        ),
+        h('div', { className: 'dsh-dcp-presets' },
+          [
+            ['recommended', 'presetRecommended', 'presetRecommendedHint'],
+            ['aggressive', 'presetAggressive', 'presetAggressiveHint'],
+            ['conservative', 'presetConservative', 'presetConservativeHint'],
+          ].map(([key, nameKey, hintKey]) => h('button', {
+            key,
+            type: 'button',
+            className: 'dsh-dcp-preset-btn',
+            'data-preset': key,
+            disabled: !writable,
+            onClick: () => applyPreset(key),
+          },
+            h('span', { className: 'dsh-dcp-preset-name' }, tr(nameKey)),
+            h('span', { className: 'dsh-dcp-preset-hint' }, tr(hintKey)),
+          )),
+        ),
+      )
+
+      const triggersSection = h('section', { className: 'dsh-dcp-card', 'data-section': 'triggers' },
+        h('div', { className: 'dsh-dcp-card-head' },
+          h('h2', { className: 'dsh-dcp-card-title' }, tr('sectionTriggers')),
+        ),
+        h('p', { className: 'dsh-dcp-card-desc' }, tr('sectionTriggersDesc')),
+        h('div', { className: 'dsh-dcp-field-list' },
+          numberField('thresholdRatio', 'thresholdRatio', 'thresholdRatioHint', { ratio: true, min: 0.05, max: 1, step: 0.05 }),
+          numberField('headroomTokens', 'headroomTokens', 'headroomTokensHint', { min: 0, step: 1024 }),
+          numberField('retainRatio', 'retainRatio', 'retainRatioHint', { min: 0, max: 0.95, step: 0.01 }),
+          numberField('retainTokens', 'retainTokens', 'retainTokensHint', {
+            min: 0,
+            step: 512,
+            placeholder: tr('retainTokensPlaceholder'),
+          }),
+          numberField('roundInterval', 'roundInterval', 'roundIntervalHint', { min: 0, step: 1 }),
+          segField('onModelSwitch', 'onModelSwitch', 'onModelSwitchHint', [
+            { value: 'notice', labelKey: 'switchNotice' },
+            { value: 'auto', labelKey: 'switchAuto' },
+            { value: 'off', labelKey: 'switchOff' },
+          ]),
+          numberField('modelSwitchMinTokens', 'modelSwitchMinTokens', 'modelSwitchMinTokensHint', {
+            min: 0,
+            step: 1024,
+            disabled: !writable || draft.onModelSwitch === 'off',
+            muted: draft.onModelSwitch === 'off',
+          }),
+        ),
+      )
+
+      const pruningSection = h('section', { className: 'dsh-dcp-card', 'data-section': 'pruning' },
+        h('div', { className: 'dsh-dcp-card-head' },
+          h('h2', { className: 'dsh-dcp-card-title' }, tr('sectionPruning')),
+        ),
+        h('p', { className: 'dsh-dcp-card-desc' }, tr('sectionPruningDesc')),
+        h('div', { className: 'dsh-dcp-field-list' },
+          switchField('pruneBeforeCompact', 'pruneBeforeCompact', 'pruneBeforeCompactHint'),
+          switchField('dedup', 'dedup', 'dedupHint'),
+          switchField('purgeErrors', 'purgeErrors', 'purgeErrorsHint'),
+          buildFieldRow({
+            fieldKey: 'purgeErrorTurns',
+            label: tr('purgeErrorTurns'),
+            desc: tr('purgeErrorTurnsHint'),
+            error: validation.errors.purgeErrorTurns,
+            labelable: true,
+            control: numberInput('purgeErrorTurns', { min: 0, step: 1 }),
+            hidden: !draft.purgeErrors,
+          }),
+          segField('language', 'language', 'languageHint', [
+            { value: 'zh', labelKey: 'langZh' },
+            { value: 'en', labelKey: 'langEn' },
+          ]),
+          segField('tokenEstimate', 'tokenEstimate', 'tokenEstimateHint', [
+            { value: 'cjk', labelKey: 'estimateCjk' },
+            { value: 'ascii', labelKey: 'estimateAscii' },
+          ]),
+          switchField('notice', 'notice', 'noticeHint'),
+        ),
+      )
+
+      const densitySection = h('section', { className: 'dsh-dcp-card', 'data-section': 'density' },
+        h('div', { className: 'dsh-dcp-card-head' },
+          h('h2', { className: 'dsh-dcp-card-title' }, tr('sectionDensity')),
+        ),
+        h('p', { className: 'dsh-dcp-card-desc' }, tr('sectionDensityDesc')),
+        h('div', { className: 'dsh-dcp-field-list' },
+          numberField('maxItems', 'maxItems', 'maxItemsHint', { min: 1, step: 1 }),
+          numberField('maxItemChars', 'maxItemChars', 'maxItemCharsHint', { min: 1, step: 1 }),
+          numberField('maxSummaryTokens', 'maxSummaryTokens', 'maxSummaryTokensHint', { min: 1, step: 1 }),
+          tagField('protectedTools', 'protectedTools', 'protectedToolsHint', 'protectedToolsPlaceholder'),
+          tagField('protectedFilePatterns', 'protectedFilePatterns', 'protectedFilePatternsHint', 'protectedFilePlaceholder'),
+        ),
+      )
+
+      const advancedSection = h('section', { className: 'dsh-dcp-card', 'data-section': 'advanced' },
+        h('div', { className: 'dsh-dcp-card-head' },
+          h('h2', { className: 'dsh-dcp-card-title' }, tr('sectionAdvanced')),
+        ),
+        h('p', { className: 'dsh-dcp-card-desc' }, tr('sectionAdvancedDesc')),
+        h('div', { className: 'dsh-dcp-field-list' },
+          numberField('compactionRetries', 'compactionRetries', null, { min: 0, step: 1, hasDesc: false }),
+          numberField('maxOverflowRetries', 'maxOverflowRetries', null, { min: 0, step: 1, hasDesc: false }),
+        ),
+      )
+
+      const strategyPanel = h('div', {
+        className: 'dsh-dcp-tabpanel-stack',
+        role: 'tabpanel',
+        id: 'dsh-dcp-panel-strategy',
+        'data-tab-panel': 'strategy',
+        'aria-labelledby': 'dsh-dcp-tab-strategy',
+        hidden: activeTab !== 'strategy' ? true : undefined,
+      },
+        h('div', { className: 'dsh-dcp-tabpanel' }, presetsSection, triggersSection, pruningSection),
+      )
+
+      const protectPanel = h('div', {
+        className: 'dsh-dcp-tabpanel-stack',
+        role: 'tabpanel',
+        id: 'dsh-dcp-panel-protect',
+        'data-tab-panel': 'protect',
+        'aria-labelledby': 'dsh-dcp-tab-protect',
+        hidden: activeTab !== 'protect' ? true : undefined,
+      },
+        h('div', { className: 'dsh-dcp-tabpanel' }, densitySection, advancedSection),
+      )
+
+      const tabs = h('div', { className: 'dsh-dcp-tabsbar', ref: tabsbarRef },
+        h('div', { className: 'dsh-dcp-tabsbar-inner', ref: tabsInnerRef },
+          header || null,
+          h('div', { className: 'dsh-dcp-tabs', role: 'tablist' },
+            [
+              ['status', 'tabStatus'],
+              ['strategy', 'tabStrategy'],
+              ['protect', 'tabProtect'],
+            ].map(([key, labelKey]) => {
+              const active = activeTab === key
+              return h('button', {
+                key,
+                id: `dsh-dcp-tab-${key}`,
+                ref: (el) => {
+                  if (tabRefs.current) tabRefs.current[key] = el
+                },
+                type: 'button',
+                role: 'tab',
+                className: `dsh-dcp-tab${active ? ' is-active' : ''}`,
+                'aria-selected': active ? 'true' : 'false',
+                'aria-controls': `dsh-dcp-panel-${key}`,
+                tabIndex: active ? 0 : -1,
+                onClick: () => setActiveTab(key),
+                onKeyDown: (e) => handleTabKey(e, key),
+              }, tr(labelKey))
+            }),
+          ),
+        ),
+      )
+
+      let tone = 'neutral'
+      let statusText
+      if (!writable) {
+        statusText = tr('readOnly')
+      } else if (savePhase === 'saved') {
+        statusText = tr('saved')
+        tone = 'ok'
+      } else if (savePhase === 'error') {
+        statusText = saveError
+        tone = 'err'
+      } else if (hasErrors) {
+        statusText = tr('errFixValidation')
+      } else if (dirtyCount > 0) {
+        statusText = formatTemplate(tr('dirtyHint'), { count: dirtyCount })
+      } else {
+        statusText = tr('cleanHint')
+      }
+
+      const saveBar = h('div', { className: 'dsh-dcp-savebar', 'data-footer': 'save' },
+        h('div', { className: 'dsh-dcp-savebar-inner' },
+          h('p', {
+            className: 'dsh-dcp-save-status',
+            role: 'status',
+            'aria-live': 'polite',
+            'data-tone': tone,
+            tabIndex: -1,
+            ref: statusRef,
+          }, statusText),
+          h('div', { className: 'dsh-dcp-save-actions' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-dcp-btn dsh-dcp-btn-quiet',
+              disabled: !writable,
+              'data-testid': 'dcp-reset-defaults',
+              onClick: handleResetDefaults,
+            }, tr('resetDefaults')),
+            dirtyCount > 0
+              ? h('button', {
+                type: 'button',
+                className: 'dsh-dcp-btn',
+                disabled: !writable || savePhase === 'saving',
+                'data-testid': 'dcp-discard',
+                onClick: handleDiscard,
+              }, tr('discard'))
+              : null,
+            h('button', {
+              type: 'button',
+              className: 'dsh-dcp-btn dsh-dcp-btn-primary',
+              disabled: !writable || hasErrors || dirtyCount === 0 || savePhase === 'saving',
+              'data-testid': 'dcp-save',
+              onClick: () => { void handleSave() },
+            }, savePhase === 'saving' ? tr('saving') : tr('save')),
+          ),
+        ),
+      )
+
+      return h('div', { className: 'dsh-dcp-cfg', 'data-dcp-config-page': '' },
+        tabs,
+        h('div', { className: 'dsh-dcp-content' },
+          statusSection,
+          strategyPanel,
+          protectPanel,
+        ),
+        saveBar,
       )
     }
 
     /** Wrapper that binds a live `configForms` entry when rendered without `props.form`. */
-    function LiveConfigHost({ ctx, t, view, providedForm }) {
+    function LiveConfigHost({ ctx, t, providedForm, header }) {
+      const tr = translatorOf(t)
       const form = providedForm || configFormOf(ctx)
       const [snapshot, setSnapshot] = useState(() => {
         if (form && form.state) return form.state
@@ -1681,19 +2341,28 @@ window.__ModuleLoader__.load({
           return undefined
         }
         if (!form || typeof form.subscribe !== 'function') return undefined
-        setSnapshot(form.getSnapshot())
+        setSnapshot(typeof form.getSnapshot === 'function' ? form.getSnapshot() : undefined)
         return form.subscribe(() => setSnapshot(form.getSnapshot()))
       }, [form])
 
-      if (!form || !snapshot) {
-        return h('p', { className: 'dsh-dcp-desc', 'data-dcp-config-unavailable': '' }, t('unavailable'))
+      if (!form) {
+        return h('p', { className: 'dsh-dcp-unavailable', 'data-dcp-config-unavailable': '' }, tr('unavailable'))
+      }
+      if (!snapshot) {
+        return h('div', { className: 'dsh-dcp-card dsh-dcp-state-card', 'data-dcp-config-loading': '' },
+          h('p', { className: 'dsh-dcp-state-msg' }, tr('formLoading')),
+          h('div', { className: 'dsh-dcp-skeleton', 'aria-hidden': 'true' },
+            h('span'), h('span'), h('span'),
+          ),
+        )
       }
       const connection = ctx && typeof ctx.get === 'function' ? ctx.get('connection') : undefined
       return h(DcpConfigPage, {
-        t,
+        t: tr,
         state: snapshot,
-        mutate: (ops, revision) => form.mutate(ops, revision),
+        mutate: (ops, revision) => (typeof form.mutate === 'function' ? form.mutate(ops, revision) : false),
         connection,
+        header,
       })
     }
 
@@ -1712,22 +2381,23 @@ window.__ModuleLoader__.load({
         'aria-hidden': 'true',
         focusable: 'false',
       },
-      h('path', { d: 'm9.5 3.5 2.5 2.5 2.5-2.5' }),
-      h('path', { d: 'm9.5 20.5 2.5-2.5 2.5 2.5' }),
-      h('path', { d: 'M4.5 9h15' }),
-      h('path', { d: 'M7 12h10' }),
-      h('path', { d: 'M4.5 15h15' }),
+        h('path', { d: 'm9.5 3.5 2.5 2.5 2.5-2.5' }),
+        h('path', { d: 'm9.5 20.5 2.5-2.5 2.5 2.5' }),
+        h('path', { d: 'M4.5 9h15' }),
+        h('path', { d: 'M7 12h10' }),
+        h('path', { d: 'M4.5 15h15' }),
       )
     }
 
     /** Standalone panel opened from the left sidebar navigation entry. */
     function DcpSidebarPanel({ ctx, t }) {
+      const tr = translatorOf(t)
+      const header = h('header', { className: 'dsh-dcp-panel-head' },
+        h('h1', { className: 'dsh-dcp-panel-title' }, tr('panelTitle')),
+        h('p', { className: 'dsh-dcp-panel-desc' }, tr('panelDesc')),
+      )
       return h('div', { className: 'dsh-dcp-panel', 'data-dcp-sidebar-panel': '' },
-        h('header', { className: 'dsh-dcp-panel-head' },
-          h('h1', { className: 'dsh-dcp-panel-title' }, t('panelTitle')),
-          h('p', { className: 'dsh-dcp-panel-desc' }, t('panelDesc')),
-        ),
-        h(LiveConfigHost, { ctx, t, view: 'page', providedForm: undefined }),
+        h(LiveConfigHost, { ctx, t: tr, providedForm: undefined, header }),
       )
     }
 

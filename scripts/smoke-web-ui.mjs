@@ -2,9 +2,10 @@
 /**
  * Real Web UI smoke test: boots a scratch `dsh` profile with `dsh-base`,
  * `dsh-web-app`, and packed `@aiwayds/dsh-dcp`, opens the Web UI in headless
- * Chrome over CDP (zero extra test dependencies), navigates to Plugins → dsh-dcp,
- * verifies `[data-dcp-config-page]` renders cleanly with zero uncaught errors,
- * edits a setting, saves it, and confirms live persistence.
+ * Chrome over CDP (zero extra test dependencies), opens the DCP panel from the
+ * sidebar navigation entry, verifies `[data-dcp-config-page]` renders cleanly
+ * with zero uncaught errors, switches to the compaction-strategy tab, edits a
+ * setting, saves it, and confirms live persistence.
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -286,8 +287,13 @@ try {
   } else {
     // Stage roundInterval change and click Save to verify live volatile mutation.
     const mutateExpr = `(async () => {
+      const strategyTab = document.querySelector('#dsh-dcp-tab-strategy')
+      if (!strategyTab) return { ok: false, reason: 'missing strategy tab' }
+      strategyTab.click()
+      await new Promise((r) => setTimeout(r, 200))
       const input = document.querySelector('[data-field="roundInterval"]')
       if (!input) return { ok: false, reason: 'missing roundInterval input' }
+      if (input.getClientRects().length === 0) return { ok: false, reason: 'roundInterval input hidden (strategy tab not active)' }
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
       setter.call(input, '35')
       input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -327,7 +333,32 @@ try {
         JSON.stringify({ save: saveRes?.result?.value, patchText, dshErrTail: dshErr.slice(-1000) }, null, 2),
       )
     } else {
-      console.log(`smoke-web-ui: OK (url=${webUrl}, stats=${lastProbe.hasStats}, persisted roundInterval=35)`)
+      const pluginsProbeExpr = `(async () => {
+        const labelOf = (el) => (el.getAttribute('aria-label') || el.textContent || '').trim()
+        const buttons = [...document.querySelectorAll('button, [role="button"], a')]
+        const pluginsRow = buttons.find((el) => /^(Plugins|插件)(\\s|$)/i.test(labelOf(el)))
+        if (!pluginsRow) return { navigated: false, reason: 'plugins row not found', sample: buttons.slice(0, 30).map(labelOf).filter(Boolean) }
+        pluginsRow.click()
+        await new Promise((r) => setTimeout(r, 800))
+        const dcpRow = [...document.querySelectorAll('button, [role="button"], a, [role="listitem"]')]
+          .find((el) => /dsh-dcp/i.test(labelOf(el)))
+        if (dcpRow) {
+          dcpRow.click()
+          await new Promise((r) => setTimeout(r, 800))
+        }
+        return {
+          navigated: true,
+          clickedDcpRow: Boolean(dcpRow),
+          hasConfigPage: Boolean(document.querySelector('[data-dcp-config-page]')),
+        }
+      })()`
+      const pluginsProbeRes = await cdp.call('Runtime.evaluate', { expression: pluginsProbeExpr, awaitPromise: true, returnByValue: true })
+      const pluginsProbe = pluginsProbeRes?.result?.value
+      if (pluginsProbe?.navigated && pluginsProbe.hasConfigPage) {
+        fail('Plugins page must not render [data-dcp-config-page]', JSON.stringify(pluginsProbe, null, 2))
+      } else {
+        console.log(`smoke-web-ui: OK (url=${webUrl}, stats=${lastProbe.hasStats}, persisted roundInterval=35, pluginsPageChecked=${Boolean(pluginsProbe?.navigated)}, pluginsProbe=${JSON.stringify(pluginsProbe)})`)
+      }
     }
   }
 } catch (error) {
