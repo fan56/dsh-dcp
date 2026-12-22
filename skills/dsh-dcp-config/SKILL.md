@@ -11,7 +11,7 @@ description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南�
 
 ## 配置入口（三条路）
 
-1. **Web / Desktop 可视化配置**：点击左侧栏 **DCP 压缩**（配置只在左侧栏入口提供；插件详情页只保留包详情，不含配置表单），可实时查看压缩/剪枝统计、一键应用预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 与 `protectedFilePatterns` 标签列表）。三个分页：状态 / 压缩策略 / 保护与高级。所有可编辑键均为 `volatile`，保存后**立即热生效，无需重启**。
+1. **Web / Desktop 可视化配置**：点击左侧栏 **DCP 压缩**（配置只在左侧栏入口提供；Plugins → dsh-dcp 页面显示的是插件包详情——说明文档、版本、来源——没有配置项），可实时查看压缩/剪枝统计、一键应用预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 与 `protectedFilePatterns` 标签列表）。三个分页：状态 / 压缩策略 / 保护与高级。所有可编辑键均为 `volatile`，保存后**立即热生效，无需重启**。
 2. **会话内临时调参**：`/dcp set <键> <值>`（或 `/dcp 设置 <键> <值>`，支持中文子命令 `压缩/剪枝/上下文/状态/帮助/设置` 及中文布尔值 `开/关/开启/关闭/是/否`），只影响当前会话，重启失效。十七个可调键：
    `dedup` `purgeErrors` `pruneBeforeCompact` `purgeErrorTurns` `maxItems`
    `maxItemChars` `maxSummaryTokens` `language` `tokenEstimate` `thresholdRatio`

@@ -1740,6 +1740,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       }, [])
 
       const fetchStats = useCallback((queueIfBusy) => {
+        // An unmounted instance (e.g. a save promise that settles after unmount)
+        // must not start a new stats RPC or arm its timeout timer.
+        if (!mountedRef.current) return
         const rpc = connection && connection.rpc && typeof connection.rpc.call === 'function'
           ? connection.rpc
           : null

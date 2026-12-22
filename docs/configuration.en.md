@@ -4,7 +4,7 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 
 ## Configuration entry points (three paths)
 
-1. **Web / Desktop visual settings**: click **DCP** / **DCP 压缩** in the left sidebar (configuration is offered only from the sidebar entry; the dsh-dcp package detail page keeps only the package detail with no config form) to inspect live compaction/pruning stats, apply presets (Recommended / Aggressive savings / Conservative), and edit every key including `protectedTools` and `protectedFilePatterns` tag lists. Editable fields are `.volatile()` on the host, so saving applies immediately via `loader/volatile-update` without restarting.
+1. **Web / Desktop visual settings**: click **DCP** / **DCP 压缩** in the left sidebar (configuration is offered only from the sidebar entry; the Plugins → dsh-dcp page shows the plugin's package detail — documentation, version, source — with no configuration controls) to inspect live compaction/pruning stats, apply presets (Recommended / Aggressive savings / Conservative), and edit every key including `protectedTools` and `protectedFilePatterns` tag lists. Editable fields are `.volatile()` on the host, so saving applies immediately via `loader/volatile-update` without restarting.
 2. **Session-only tuning**: `/dcp set <key> <value>` — affects the current session only, gone on restart.
 3. **Persistent**: the `config:` section of the dsh-dcp mount block. Both mount paths write the same default block:
 
@@ -79,7 +79,7 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 Compacted 42 history items (~613 tokens) deterministically — no LLM call used.
 
 > /dcp status
-dsh-dcp 0.15.2 — deterministic compaction backend (zero LLM summarization calls)
+dsh-dcp 0.17.0 — deterministic compaction backend (zero LLM summarization calls)
 config: dedup=true purgeErrors=true maxItems=10 maxItemChars=200 maxSummaryTokens=2048 language=zh tokenEstimate=cjk protectedTools=[write, edit, apply_patch] thresholdRatio=0.7 roundInterval=50 notice=false onModelSwitch=notice minTokens=32768
 stats: 2 compactions, ~666 tokens shadowed, 2 LLM summary calls avoided
 per-session: session-1 (2 compactions, ~666 tokens)

@@ -1216,6 +1216,46 @@ test('unmounting the config page clears the stats timeout timer and ignores late
   }
 })
 
+test('a save that resolves after unmount sends no stats RPC and arms no timeout timer', async () => {
+  const { connection, calls } = rpcController()
+  const pendingSave = deferred()
+  const { render, rt } = mountPage({ connection, mutate: () => pendingSave.promise })
+  let tree = render()
+  assert.equal(calls.length, 1)
+  calls[0].d.resolve({
+    ok: true,
+    value: { stats: { compactions: 1, shadowedTokens: 0, prunedTools: 0, prunedTokens: 0, lastAt: null }, perSession: [] },
+  })
+  await calls[0].d.promise
+  await flush()
+
+  const input = findOne(tree, (n) => n.props && n.props['data-field'] === 'roundInterval')
+  input.props.onChange({ target: { value: '35' } })
+  tree = render()
+  findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-save').props.onClick()
+  await flush()
+  assert.equal(calls.length, 1, 'save must not refetch stats before mutate settles')
+
+  rt.unmount()
+  await flush()
+
+  const originalSetTimeout = /** @type {any} */ (globalThis.setTimeout)
+  let timersArmed = 0
+  globalThis.setTimeout = /** @type {any} */ ((...args) => {
+    timersArmed += 1
+    return originalSetTimeout(...args)
+  })
+  try {
+    pendingSave.resolve(true)
+    await pendingSave.promise
+    await flush()
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+  }
+  assert.equal(calls.length, 1, 'post-save stats refetch must be skipped after unmount')
+  assert.equal(timersArmed, 0, 'post-save stats timeout must not be armed after unmount')
+})
+
 test('LiveConfigHost shows unavailable without a form and times out a missing snapshot', () => {
   // No form at all -> unavailable immediately.
   {
