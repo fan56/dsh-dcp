@@ -3,6 +3,20 @@
 All notable changes to dsh-dcp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.16.0] - 2026-12-22
+
+### Added
+- **Zero-LLM pre-compaction surface pruner (`lib/pruner.js`)** — reuses dsh's `compaction/prune` + `tool/result` replace protocol on pressure/overflow (and manual `/dcp prune`) to prune duplicate tool outputs and stale verbose error bodies (`purgeErrorTurns`, default `4`). Skips full lossy summarization whenever pruning alone brings pressure back below threshold.
+- **Glob protection & canonical tool signatures (`lib/patterns.js`)** — `protectedTools` keeps substring semantics while adding `*`/`?` glob patterns (e.g. `mcp__*`); new `protectedFilePatterns` shields matched files from pruning and sorts them first in checkpoints; `getFilePathsFromParameters` extracts multi-file paths from `apply_patch`/`patch`, `multiedit`, and `filePath`; `createToolSignature` canonicalizes JSON argument key order and strips `null`/`undefined` for accurate deduplication.
+- **New `/dcp` subcommands & Chinese support (`lib/command.js`)** — added `/dcp prune` and `/dcp context`, extended `/dcp set` to 17 keys (`pruneBeforeCompact`, `purgeErrorTurns`, `headroomTokens`, `retainRatio`, `retainTokens` added), added Chinese subcommand aliases (`压缩`/`剪枝`/`上下文`/`状态`/`帮助`/`设置`), Chinese boolean aliases (`开`/`关`/`开启`/`关闭`/`是`/`否`), and bilingual command output driven by `language: 'zh'` or Chinese subcommand invocation.
+- **Web & Desktop configuration page (`client/index.js`)** — self-contained lazy-CJS browser bundle (`dsh.client.platform: "web"`) registered on `plugins.bundle.config` (`@aiwayds/dsh-dcp`), `plugins.row.config` (`@aiwayds/dsh-dcp#dsh-dcp`), `main` (`dsh-dcp`), and left sidebar navigation `sidebar.panellist` (**DCP 压缩** / **DCP**). Includes live stats card (`POST /api/dsh-dcp/stats` via `lib/stats-rpc.js`), 3 quick presets, triggers/pruning/density/advanced sections, tag editors for `protectedTools` and `protectedFilePatterns`, bilingual zh/en copy, `--dsw-*` theme tokens, and validation with atomic revision-fenced `form.mutate`.
+- **Volatile HMR config (`lib/index.js`, `lib/config.js`)** — editable `DcpEngine.Config` fields are now `.volatile()`, hot-reloaded in place on `loader/volatile-update` without remounting, with cross-field `retainRatio < thresholdRatio` enforcement.
+- **Tests & Web UI smoke (`scripts/smoke-web-ui.mjs`)** — added `test/patterns.test.js`, `test/pruner.test.js`, `test/stats-rpc.test.js`, `test/client.test.js`, and a headless-Chrome CDP Web smoke test (`npm run smoke:web`) verifying sidebar entry navigation, stats card load, and live `cordis.patch.yml` persistence.
+
+### Changed
+- **Deterministic summarizer upgrades (`lib/summarizer.js`)** — exported `extractErrorLine()` for multi-line `isError` extraction, added `pruneNoticeText()`, carried unfinished `Pending Jobs` across compactions with `[x]` completion filtering, prioritized protected and written files in `Files and Code`, surfaced up to 3 recent distinct commands in `Critical Context`, and replaced naive CJK hard-truncation with code-point-safe binary-search trimming within `targetTokens`.
+- Updated `README.md`, `README.en.md`, `docs/configuration.md`, `docs/configuration.en.md`, `skills/dsh-dcp-config/SKILL.md`, and `lib/skill.js`.
+
 ## 0.15.2 (2026-12-15)
 
 ### Changed

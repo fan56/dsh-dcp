@@ -169,10 +169,10 @@ test('headroomTokens (new 0.1.7 policy key) forwards through dcp config to the b
   assert.deepEqual(splitConfig({ headroomTokens: 4096, roundInterval: 10 }).basic, { headroomTokens: 4096 })
   const engine = new DcpEngine(mockCtx(), { headroomTokens: 4096 })
   assert.equal(engine.config.headroomTokens, 4096)
-  const resolved = DcpEngine.Config({
+  const resolved = /** @type {any} */ (DcpEngine.Config({
     headroomTokens: 4096,
     modelPolicies: [{ provider: 'p', model: 'm', headroomTokens: 1024 }],
-  })
-  assert.equal(resolved.headroomTokens, 4096)
+  }))
+  assert.equal(resolved.headroomTokens.get(), 4096)
   assert.equal(resolved.modelPolicies[0].headroomTokens, 1024)
 })

@@ -2,10 +2,11 @@
 
 dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制、检查点结构、卸载与已知边界。事实对齐远端 `main` 分支（核对日期 2026-12-22；源码出处：`lib/config.js`、`lib/command.js`、`lib/index.js`、`lib/summarizer.js`）。
 
-## 配置入口（两条路）
+## 配置入口（三条路）
 
-1. **会话内临时调参**：`/dcp set <键> <值>`，只影响当前会话，重启失效。
-2. **持久化**：dsh-dcp 挂载块的 `config:` 段。两条挂载路径写的默认块相同：
+1. **Web / Desktop 可视化配置**：点击左侧导航栏 **DCP 压缩**（或打开 **Plugins → dsh-dcp**）即可查看实时统计、套用快捷预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 和 `protectedFilePatterns` 标签列表）。所有可编辑键在宿主侧均声明为 `.volatile()`，保存后通过 `loader/volatile-update` 立即生效，无需重启。
+2. **会话内临时调参**：`/dcp set <键> <值>`，只影响当前会话，重启失效。
+3. **持久化**：dsh-dcp 挂载块的 `config:` 段。两条挂载路径写的默认块相同：
 
 ```yaml
 - insert:
@@ -27,14 +28,17 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `dedup` | `true` | 标注重复工具调用（`{tool}({args}) ran Nx` 折叠进 Critical Context）；名字命中 write/edit/patch/delete/remove/mkdir/move/rename/create 的工具受 `protectedTools` 保护，不折叠 |
-| `purgeErrors` | `true` | 旧报错折叠成"省略 N 条较早的报错"，保留最近若干条（受 `maxItems` 约束）；`false` 时全部保留（同样受条数上限约束） |
+| `dedup` | `true` | 重复工具调用（规范化 JSON 签名）去重剪枝，并在摘要中折叠标注；命中 `protectedTools` / `protectedFilePatterns` 的调用受保护 |
+| `purgeErrors` | `true` | 旧报错保留最关键报错行、折叠冗长主体，并在摘要中折叠较早报错 |
+| `pruneBeforeCompact` | `true` | 压力/溢出触发时先执行零 LLM 表面剪枝；若降回阈值以下直接跳过摘要 |
+| `purgeErrorTurns` | `4` | 报错至少经过 N 个 assistant 轮次后才会被剪枝（`0` 表示不等待） |
 | `maxItems` | `10` | 每个 section 的最大条目数 |
 | `maxItemChars` | `200` | 单条目最大字符数（超长截断加省略号） |
 | `maxSummaryTokens` | `2048` | 摘要 token 预算上限 |
 | `language` | `en`（挂载写 `zh`） | 摘要语言；`zh` 额外启用中文报错关键词（失败/错误/报错/异常/找不到等）与「待办：」标记识别 |
 | `tokenEstimate` | `cjk` | `cjk`：CJK 字符按 ~2 字符/token、ASCII 按 4 字符/token；`ascii`：全部 4 字符/token，与宿主口径一致 |
-| `protectedTools` | `['write', 'edit', 'apply_patch']` | 写侧工具保护名单：命中名单的工具调用不参与 dedup 折叠。只能走配置持久化，`/dcp set` 不可调 |
+| `protectedTools` | `['write', 'edit', 'apply_patch']` | 工具保护名单：支持精确名、子串或 glob（如 `mcp__*`），命中后不参与 dedup/剪枝 |
+| `protectedFilePatterns` | `[]` | 文件 glob 保护名单（如 `**/AGENTS.md`、`*.env`）：命中的文件跳过剪枝，并在检查点文件列表中置顶 |
 | `roundInterval` | `50` | 每 N 条 assistant message 触发一次压缩；`0` 关闭。任何一次压缩（含压力触发）都会重置计数 |
 | `notice` | `false` | 压缩后在会话追加一行通知（每次约 15–25 tokens 上下文开销，默认关闭）。`/dcp set notice on` 临时开启，配置 `notice: true` 持久开启 |
 | `onModelSwitch` | `notice` | 模型切换后：`notice` 提醒执行 `/dcp compact`；`auto` 在下一个空闲点自动压缩（需上游压缩总开关 `auto` 开启，否则降级为 `notice`）；`off` 关闭 |
@@ -57,14 +61,16 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 
 | 命令 | 作用 |
 |---|---|
-| `/dcp` | 立即压缩（零 LLM）；等同于 `/dcp compact` |
-| `/dcp status` | 状态块：当前配置、压缩次数、省下的 token、per-session 概览 |
-| `/dcp help`、`--help`、`-h` | 打印命令用法 |
-| `/dcp set <键> <值>` | 会话内调参，并提示持久化写法 |
+| `/dcp` | 立即压缩（零 LLM）；等同于 `/dcp compact` / `/dcp 压缩` |
+| `/dcp prune` / `/dcp 剪枝` | 就地剪枝重复工具结果与陈旧冗长报错（零 LLM） |
+| `/dcp context` / `/dcp 上下文` | 查看当前会话 token 分布、轮数计数与可回收剪枝空间 |
+| `/dcp status` / `/dcp 状态` | 状态块：当前配置、压缩/剪枝次数、省下的 token、per-session 概览 |
+| `/dcp help` / `/dcp 帮助`、`--help`、`-h` | 打印命令用法 |
+| `/dcp set <键> <值>` / `/dcp 设置 <键> <值>` | 会话内调参，并提示持久化写法 |
 
 > **0.11.0 起语义变更**：裸 `/dcp` 由「显示状态」改为「立即压缩」，状态输出移到 `/dcp status`。
 
-**`/dcp set` 可调的十二个键**：`dedup`、`purgeErrors`、`maxItems`、`maxItemChars`、`maxSummaryTokens`、`language`、`tokenEstimate`、`thresholdRatio`、`roundInterval`、`notice`、`onModelSwitch`、`modelSwitchMinTokens`。布尔键接受 `on/off/true/false`；`thresholdRatio` 取 (0, 1] 且必须高于 `retainRatio`；其余数值键按非负/正整数校验。未知键或非法值直接返回错误说明，不生效。
+**`/dcp set` 可调的十七个键**：`dedup`、`purgeErrors`、`pruneBeforeCompact`、`purgeErrorTurns`、`maxItems`、`maxItemChars`、`maxSummaryTokens`、`language`、`tokenEstimate`、`thresholdRatio`、`headroomTokens`、`retainRatio`、`retainTokens`、`roundInterval`、`notice`、`onModelSwitch`、`modelSwitchMinTokens`。布尔键接受 `on/off/true/false` 与 `开/关/开启/关闭/是/否`；`thresholdRatio` 取 (0, 1] 且必须高于 `retainRatio`；其余数值键按非负/正整数校验。`language: zh` 或输入中文子命令时输出中文。未知键或非法值直接返回错误说明，不生效。
 
 **典型输出**：
 

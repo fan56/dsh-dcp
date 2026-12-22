@@ -23,7 +23,9 @@
 - **中文友好。** 用户原话、路径、命令、报错逐字保留，不转写英文；token 按 CJK 真实密度计价，中文会话不会被预算饿死。
 - **继承官方全部安全机制。** 压力触发、保留尾巴、事务锁、tool-pairing 边界都是 dsh 官方实现，检查点格式与官方互相兼容。
 - **五种触发全自动。** 压力、溢出恢复、轮数、模型切换、手动——压力/溢出继承官方，轮数与模型切换是本插件新增，subagent 会话独立计数、独立触发。
-- **一个 `/dcp` 命令。** 裸 `/dcp` 立即压缩，`/dcp status` 看状态与省下的 token，`/dcp set` 会话内调参（十二个键）。
+- **一个 `/dcp` 命令（中英双语）。** 裸 `/dcp` 立即压缩，支持 `compact|压缩`、`prune|剪枝`、`context|上下文`、`status|状态`、`help|帮助`、`set|设置 <键> <值>`（十七个可调键，布尔值支持 `开/关/开启/关闭/是/否`），`language: zh` 或输入中文子命令时输出中文。
+- **Web / Desktop 可视化配置页（左侧栏直达）。** 左侧导航栏显示 **DCP 压缩** 入口，同时保留 **Plugins → dsh-dcp** 详情页入口；可实时查看压缩/剪枝统计、套用快捷预设、编辑触发/剪枝/密度/保护规则，所有可调键均为 `volatile`，保存即热生效，无需重启。
+- **零 LLM 表面剪枝优先。** 压力或溢出触发时先就地剪掉重复输出和陈旧长报错（遵循 `protectedTools` 与 `protectedFilePatterns` 保护），若压力回到阈值以下直接跳过摘要。
 - **问 agent 就能调参。** 随包内置 `dsh-dcp-config` skill，让 agent"调一下压缩"时配置指南自动加载，含交互式调参向导。
 
 ## 效果
@@ -95,7 +97,7 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 ## 更多细节
 
 - **配置全表、`/dcp` 命令全表、触发机制、卸载与已知边界** — [中文](docs/configuration.md) · [English](docs/configuration.en.md)
-- **不做语义归纳**：dsh-dcp 保留"出现过的事实"，不"理解"代码；需要深度语义摘要请继续用官方 `compaction-basic`。工具结果剪枝、`/compact`、检查点卡片等 dsh 已有能力，本插件不重复做。
+- **不做语义归纳**：dsh-dcp 保留"出现过的事实"，不"理解"代码；需要深度语义摘要请继续用官方 `compaction-basic`。`/compact`、检查点卡片与基础超长工具结果截断仍由 dsh 宿主负责；dsh-dcp 额外提供重复调用与陈旧报错的零 LLM 表面剪枝。
 
 <div align="center">
   <h3>觉得有用？<a href="https://github.com/fan56/dsh-dcp/stargazers">给 dsh-dcp 一个 Star</a><br>在<a href="https://xhslink.cn/o/Qf1iWPJZiM">小红书</a>关注作者</h3>

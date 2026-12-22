@@ -2,10 +2,11 @@
 
 Technical reference for dsh-dcp: every config key, the full `/dcp` command grammar, trigger mechanics, checkpoint structure, uninstall, and known boundaries. Facts match the remote `main` branch (verified 2026-12-22; sources: `lib/config.js`, `lib/command.js`, `lib/index.js`, `lib/summarizer.js`).
 
-## Configuration entry points (two paths)
+## Configuration entry points (three paths)
 
-1. **Session-only tuning**: `/dcp set <key> <value>` — affects the current session only, gone on restart.
-2. **Persistent**: the `config:` section of the dsh-dcp mount block. Both mount paths write the same default block:
+1. **Web / Desktop visual settings**: click **DCP** / **DCP 压缩** in the left sidebar (or open **Plugins → dsh-dcp**) to inspect live compaction/pruning stats, apply presets (Recommended / Aggressive savings / Conservative), and edit every key including `protectedTools` and `protectedFilePatterns` tag lists. Editable fields are `.volatile()` on the host, so saving applies immediately via `loader/volatile-update` without restarting.
+2. **Session-only tuning**: `/dcp set <key> <value>` — affects the current session only, gone on restart.
+3. **Persistent**: the `config:` section of the dsh-dcp mount block. Both mount paths write the same default block:
 
 ```yaml
 - insert:
@@ -27,14 +28,17 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 
 | Key | Default | Meaning |
 |---|---|---|
-| `dedup` | `true` | Annotate repeated tool calls (a `{tool}({args}) ran Nx` note folds into Critical Context); tools whose name matches write/edit/patch/delete/remove/mkdir/move/rename/create are protected by `protectedTools` and never folded |
-| `purgeErrors` | `true` | Collapse older errors into an "(N earlier errors elided)" note, keeping the most recent ones (within `maxItems`); `false` keeps them all (still capped per section) |
+| `dedup` | `true` | Deduplicate repeated tool calls (canonical JSON signature) during pre-compaction pruning and fold them in summaries; calls matching `protectedTools` or `protectedFilePatterns` are shielded |
+| `purgeErrors` | `true` | Keep the key error line while collapsing verbose stale error outputs and older summary errors |
+| `pruneBeforeCompact` | `true` | On pressure/overflow, run zero-LLM surface pruning first; skip summarization if pressure drops below threshold |
+| `purgeErrorTurns` | `4` | Wait at least N assistant turns before pruning an errored tool result (`0` disables age delay) |
 | `maxItems` | `10` | Max items per checkpoint section |
 | `maxItemChars` | `200` | Max characters per item (clipped with an ellipsis) |
 | `maxSummaryTokens` | `2048` | Summary token budget ceiling |
 | `language` | `en` (mounts write `zh`) | Summary language; `zh` additionally enables Chinese error keywords (失败/错误/报错/异常/找不到, …) and「待办：」todo markers |
 | `tokenEstimate` | `cjk` | `cjk`: CJK characters at ~2 chars/token, ASCII at 4; `ascii`: flat 4 chars/token, byte-identical to the host meter |
-| `protectedTools` | `['write', 'edit', 'apply_patch']` | Write-side protection list: calls to these tools are never folded by dedup. Config-only — not tunable through `/dcp set` |
+| `protectedTools` | `['write', 'edit', 'apply_patch']` | Tool protection list: exact names, substrings, or globs (e.g. `mcp__*`); matched calls skip dedup/pruning |
+| `protectedFilePatterns` | `[]` | File glob protection list (e.g. `**/AGENTS.md`, `*.env`): matched files skip pruning and sort first in checkpoints |
 | `roundInterval` | `50` | Compact every N assistant messages; `0` disables. Any compaction (pressure included) restarts the clock |
 | `notice` | `false` | Append a one-line compaction notice to the session (~15–25 tokens of context per row, off by default). `/dcp set notice on` for the session, `notice: true` for persistent |
 | `onModelSwitch` | `notice` | After a model switch: `notice` suggests `/dcp compact`; `auto` compacts at the next idle boundary (requires the upstream master switch `auto` on, otherwise degrades to `notice`); `off` disables |
@@ -57,14 +61,16 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 
 | Command | Effect |
 |---|---|
-| `/dcp` | Compact now (zero LLM); same as `/dcp compact` |
-| `/dcp status` | Status block: current config, compaction count, tokens saved, per-session overview |
-| `/dcp help`, `--help`, `-h` | Print the command grammar |
-| `/dcp set <key> <value>` | Tune a knob for this session, with a persist hint |
+| `/dcp` | Compact now (zero LLM); same as `/dcp compact` / `/dcp 压缩` |
+| `/dcp prune` / `/dcp 剪枝` | Prune duplicate tool results and stale verbose errors in place (zero LLM) |
+| `/dcp context` / `/dcp 上下文` | Show live token breakdown, round count, and reclaimable prune savings |
+| `/dcp status` / `/dcp 状态` | Status block: current config, compaction/prune counts, tokens saved, per-session overview |
+| `/dcp help` / `/dcp 帮助`, `--help`, `-h` | Print the command grammar |
+| `/dcp set <key> <value>` / `/dcp 设置 <key> <value>` | Tune a knob for this session, with a persist hint |
 
 > **Behavior change in 0.11.0**: the bare `/dcp` now compacts instead of showing status; the status output moved to `/dcp status`.
 
-**The twelve keys `/dcp set` accepts**: `dedup`, `purgeErrors`, `maxItems`, `maxItemChars`, `maxSummaryTokens`, `language`, `tokenEstimate`, `thresholdRatio`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`. Booleans take `on/off/true/false`; `thresholdRatio` must be in (0, 1] and above `retainRatio`; numeric keys are validated as positive/non-negative integers. Unknown keys and invalid values return an explanatory error and change nothing.
+**The seventeen keys `/dcp set` accepts**: `dedup`, `purgeErrors`, `pruneBeforeCompact`, `purgeErrorTurns`, `maxItems`, `maxItemChars`, `maxSummaryTokens`, `language`, `tokenEstimate`, `thresholdRatio`, `headroomTokens`, `retainRatio`, `retainTokens`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`. Booleans take `on/off/true/false` (and `开/关/开启/关闭/是/否`); `thresholdRatio` must be in (0, 1] and above `retainRatio`; numeric keys are validated as positive/non-negative integers. Output switches to Chinese when `language: zh` or a Chinese subcommand is invoked. Unknown keys and invalid values return an explanatory error and change nothing.
 
 **Typical output**:
 
