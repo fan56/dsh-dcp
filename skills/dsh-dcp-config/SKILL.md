@@ -1,6 +1,6 @@
 ---
 name: dsh-dcp-config
-description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南。凡涉及上下文压缩、/dcp 命令、压缩调参（阈值/剪枝/保护规则/密度/语言/轮数触发/模型切换），或要配置 dcp 时先读本指南：裸 /dcp 即压缩、支持中文子命令（压缩/剪枝/上下文/状态/帮助/设置）与 /dcp set 十七个可调键、Web/Desktop 左侧栏 DCP 压缩入口与插件页可视化配置（volatile 热更新）、持久化到 cordis.patch.yml 挂载块 config: 段（dsh-dcp-setup 管理）、ask_user_question 调参向导、五类触发（压力/溢出/轮数/模型切换/手动）、subagent 会话独立计数生效。触发词：dcp、压缩、剪枝、compaction、上下文超限、摘要、thresholdRatio、roundInterval、onModelSwitch、pruneBeforeCompact、protectedFilePatterns。"
+description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南。凡涉及上下文压缩、/dcp 命令、压缩调参（阈值/剪枝/保护规则/密度/语言/轮数触发/模型切换），或要配置 dcp 时先读本指南：裸 /dcp 即压缩、支持中文子命令（压缩/剪枝/上下文/状态/帮助/设置）与 /dcp set 十七个可调键、Web/Desktop 左侧栏 DCP 压缩入口的可视化配置（三 tab，volatile 热更新；插件页仅包详情不含配置）、持久化到 cordis.patch.yml 挂载块 config: 段（dsh-dcp-setup 管理）、ask_user_question 调参向导、五类触发（压力/溢出/轮数/模型切换/手动）、subagent 会话独立计数生效。触发词：dcp、压缩、剪枝、compaction、上下文超限、摘要、thresholdRatio、roundInterval、onModelSwitch、pruneBeforeCompact、protectedFilePatterns。"
 ---
 
 # dsh-dcp 使用指南（确定性上下文压缩）
@@ -11,7 +11,7 @@ description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南�
 
 ## 配置入口（三条路）
 
-1. **Web / Desktop 可视化配置**：点击左侧栏 **DCP 压缩**（或打开 **Plugins → dsh-dcp**），可实时查看压缩/剪枝统计、一键应用预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 与 `protectedFilePatterns` 标签列表）。所有可编辑键均为 `volatile`，保存后**立即热生效，无需重启**。
+1. **Web / Desktop 可视化配置**：点击左侧栏 **DCP 压缩**（配置只在左侧栏入口提供；插件详情页只保留包详情，不含配置表单），可实时查看压缩/剪枝统计、一键应用预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 与 `protectedFilePatterns` 标签列表）。三个分页：状态 / 压缩策略 / 保护与高级。所有可编辑键均为 `volatile`，保存后**立即热生效，无需重启**。
 2. **会话内临时调参**：`/dcp set <键> <值>`（或 `/dcp 设置 <键> <值>`，支持中文子命令 `压缩/剪枝/上下文/状态/帮助/设置` 及中文布尔值 `开/关/开启/关闭/是/否`），只影响当前会话，重启失效。十七个可调键：
    `dedup` `purgeErrors` `pruneBeforeCompact` `purgeErrorTurns` `maxItems`
    `maxItemChars` `maxSummaryTokens` `language` `tokenEstimate` `thresholdRatio`

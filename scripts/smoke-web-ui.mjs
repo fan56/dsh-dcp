@@ -2,9 +2,10 @@
 /**
  * Real Web UI smoke test: boots a scratch `dsh` profile with `dsh-base`,
  * `dsh-web-app`, and packed `@aiwayds/dsh-dcp`, opens the Web UI in headless
- * Chrome over CDP (zero extra test dependencies), navigates to Plugins → dsh-dcp,
- * verifies `[data-dcp-config-page]` renders cleanly with zero uncaught errors,
- * edits a setting, saves it, and confirms live persistence.
+ * Chrome over CDP (zero extra test dependencies), opens the DCP panel from the
+ * sidebar navigation entry, verifies `[data-dcp-config-page]` renders cleanly
+ * with zero uncaught errors, switches to the compaction-strategy tab, edits a
+ * setting, saves it, and confirms live persistence.
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -286,8 +287,13 @@ try {
   } else {
     // Stage roundInterval change and click Save to verify live volatile mutation.
     const mutateExpr = `(async () => {
+      const strategyTab = document.querySelector('#dsh-dcp-tab-strategy')
+      if (!strategyTab) return { ok: false, reason: 'missing strategy tab' }
+      strategyTab.click()
+      await new Promise((r) => setTimeout(r, 200))
       const input = document.querySelector('[data-field="roundInterval"]')
       if (!input) return { ok: false, reason: 'missing roundInterval input' }
+      if (input.getClientRects().length === 0) return { ok: false, reason: 'roundInterval input hidden (strategy tab not active)' }
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
       setter.call(input, '35')
       input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -327,7 +333,73 @@ try {
         JSON.stringify({ save: saveRes?.result?.value, patchText, dshErrTail: dshErr.slice(-1000) }, null, 2),
       )
     } else {
-      console.log(`smoke-web-ui: OK (url=${webUrl}, stats=${lastProbe.hasStats}, persisted roundInterval=35)`)
+      const pluginsProbeExpr = `(async () => {
+        const labelOf = (el) => (el.getAttribute('aria-label') || el.textContent || '').trim()
+        const buttons = () => [...document.querySelectorAll('button, [role="button"], a')]
+        const waitFor = async (predicate, timeoutMs) => {
+          const deadline = Date.now() + timeoutMs
+          while (Date.now() < deadline) {
+            const value = predicate()
+            if (value) return value
+            await new Promise((r) => setTimeout(r, 100))
+          }
+          return null
+        }
+        const pluginsRow = buttons().find((el) => /^(Plugins|插件)(\\s|$)/i.test(labelOf(el)))
+        if (!pluginsRow) {
+          return { ok: false, step: 'open-plugins', reason: 'Plugins sidebar entry not found', sample: buttons().slice(0, 30).map(labelOf).filter(Boolean) }
+        }
+        pluginsRow.click()
+        const pluginPanel = await waitFor(() => document.querySelector('[data-plugin-panel]'), 15000)
+        if (!pluginPanel) {
+          return { ok: false, step: 'open-plugins', reason: 'Plugins panel did not render [data-plugin-panel] after clicking the sidebar entry', sample: buttons().slice(0, 30).map(labelOf).filter(Boolean) }
+        }
+        const card = await waitFor(() => [...document.querySelectorAll('[data-plugin-package]')]
+          .find((el) => /dsh-dcp/i.test(el.getAttribute('data-plugin-package') || '')), 15000)
+        if (!card) {
+          return { ok: false, step: 'find-package', reason: 'dsh-dcp package card not found in the Plugins panel', packages: [...document.querySelectorAll('[data-plugin-package]')].map((el) => el.getAttribute('data-plugin-package')) }
+        }
+        const openButton = card.querySelector('button') || card
+        openButton.click()
+        const detail = await waitFor(() => [...document.querySelectorAll('[data-plugin-detail]')]
+          .find((el) => /dsh-dcp/i.test(el.getAttribute('data-plugin-detail') || '')
+            && el.querySelector('[data-plugin-name]')
+            && /dsh-dcp/i.test((el.querySelector('[data-plugin-name]').textContent || '').trim())), 15000)
+        if (!detail) {
+          return { ok: false, step: 'open-detail', reason: 'dsh-dcp package detail did not render [data-plugin-detail] with its package name', details: [...document.querySelectorAll('[data-plugin-detail]')].map((el) => el.getAttribute('data-plugin-detail')) }
+        }
+        const configPage = document.querySelector('[data-dcp-config-page]')
+        const hostConfig = document.querySelector('[data-plugin-config]')
+        return {
+          ok: !configPage && !hostConfig,
+          step: 'assert',
+          navigated: true,
+          packageName: card.getAttribute('data-plugin-package'),
+          detailName: (detail.querySelector('[data-plugin-name]').textContent || '').trim(),
+          hasConfigPage: Boolean(configPage),
+          hasHostConfig: Boolean(hostConfig),
+        }
+      })()`
+      const pluginsProbeRes = await cdp.call('Runtime.evaluate', { expression: pluginsProbeExpr, awaitPromise: true, returnByValue: true })
+      const pluginsProbe = pluginsProbeRes?.result?.value
+      if (!pluginsProbe) {
+        fail(
+          'Plugins probe did not return a result',
+          JSON.stringify({ pluginsProbeRes, exceptions: cdp.exceptions, dshErrTail: dshErr.slice(-800) }, null, 2),
+        )
+      } else if (!pluginsProbe.ok && pluginsProbe.step !== 'assert') {
+        fail(
+          `Plugins probe failed at step "${pluginsProbe.step}": ${pluginsProbe.reason}`,
+          JSON.stringify({ pluginsProbe, exceptions: cdp.exceptions, dshErrTail: dshErr.slice(-800) }, null, 2),
+        )
+      } else if (pluginsProbe.hasConfigPage || pluginsProbe.hasHostConfig) {
+        fail(
+          'Plugins package detail must not render config surfaces ([data-dcp-config-page] / [data-plugin-config])',
+          JSON.stringify(pluginsProbe, null, 2),
+        )
+      } else {
+        console.log(`smoke-web-ui: OK (url=${webUrl}, stats=${lastProbe.hasStats}, persisted roundInterval=35, pluginsPageChecked=true, pluginsProbe=${JSON.stringify(pluginsProbe)})`)
+      }
     }
   }
 } catch (error) {

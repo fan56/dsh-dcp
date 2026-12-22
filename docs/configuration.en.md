@@ -4,7 +4,7 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 
 ## Configuration entry points (three paths)
 
-1. **Web / Desktop visual settings**: click **DCP** / **DCP 压缩** in the left sidebar (or open **Plugins → dsh-dcp**) to inspect live compaction/pruning stats, apply presets (Recommended / Aggressive savings / Conservative), and edit every key including `protectedTools` and `protectedFilePatterns` tag lists. Editable fields are `.volatile()` on the host, so saving applies immediately via `loader/volatile-update` without restarting.
+1. **Web / Desktop visual settings**: click **DCP** / **DCP 压缩** in the left sidebar (configuration is offered only from the sidebar entry; the dsh-dcp package detail page keeps only the package detail with no config form) to inspect live compaction/pruning stats, apply presets (Recommended / Aggressive savings / Conservative), and edit every key including `protectedTools` and `protectedFilePatterns` tag lists. Editable fields are `.volatile()` on the host, so saving applies immediately via `loader/volatile-update` without restarting.
 2. **Session-only tuning**: `/dcp set <key> <value>` — affects the current session only, gone on restart.
 3. **Persistent**: the `config:` section of the dsh-dcp mount block. Both mount paths write the same default block:
 
