@@ -3,6 +3,24 @@
 All notable changes to dsh-dcp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.17.0] - 2026-12-22
+
+### Added
+- **Panel regression coverage (`test/client.test.js`, `scripts/smoke-web-ui.mjs`)** — the client suite grows from 3 to 33 tests (total suite 147 → 177): save path with minimal-diff ops and `revision` passthrough, read-only state, presets / reset defaults / discard, switches, tag editor, field linkage, tab keyboard navigation, focus restoration, stats timeouts / late results / unmount cleanup, and verbatim zh/en copy checks. The Web UI smoke probe for the Plugins page now fails closed when the package detail cannot be opened and asserts that neither `[data-dcp-config-page]` nor the host's `[data-plugin-config]` is rendered.
+
+### Changed
+- **Sidebar-only configuration entry (`client/index.js`)** — the Web/Desktop configuration panel is reachable only from the left sidebar entry (**DCP 压缩** / **DCP**). The `plugins.bundle.config` and `plugins.row.config` slot registrations are removed, so **Plugins → dsh-dcp** now shows the host's package detail (documentation, version, source) with no configuration controls; a regression test keeps both plugin-page slots unregistered.
+- **Redesigned configuration panel (`client/index.js`)** — the single long page is now three tabs (**Status / Compaction strategy / Protection & advanced**) with one shared sticky save bar. All 21 fields are unchanged and the write semantics are preserved (single save button, `form.mutate(ops, revision)` minimal diff, volatile hot-reload). The status tab distinguishes loading / ready / empty / first failure / stale-with-error / unavailable and hides the top refresh control while an in-context retry or reload is shown. Switches are native `role=switch` buttons with localized on/off text (`toggleOn` / `toggleOff`).
+- Copy sync — `README.md`, `README.en.md`, `docs/configuration.md`, `docs/configuration.en.md`, `skills/dsh-dcp-config/SKILL.md`, `lib/skill.js`, and the `/dcp set` hint no longer describe the plugin page as a configuration entry.
+
+### Fixed
+- **Advanced retry fields** (`compactionRetries`, `maxOverflowRetries`) show validation errors inline with `aria-invalid`; a failed check no longer disables the save button silently.
+- **Stats card** — removed the "saved LLM summary calls" metric, which rendered the compaction count (the backend has no such counter); loading and failure states are now shown instead of a single "unavailable" line.
+- **Stats RPC robustness** — 10 s timeout, in-flight coalescing (the post-save refetch is queued instead of dropped), late results ignored after timeout or unmount, no duplicate request under StrictMode, timers cleared on unmount, and no refetch after unmount.
+- **Form loading** falls back to "unavailable" after 3 s instead of spinning forever.
+- **Keyboard and pointer details** — focus is restored after save / discard / retry instead of dropping to `<body>`; `scroll-padding-bottom` keeps a focused field clear of the sticky save bar; `range` inputs expose `aria-invalid`; loading cards announce via `role=status`.
+- Hidden `purgeErrorTurns` no longer blocks saving while `purgeErrors` is off (the error returns when the switch is turned back on).
+
 ## [0.16.0] - 2026-12-22
 
 ### Added

@@ -1239,12 +1239,12 @@ test('a save that resolves after unmount sends no stats RPC and arms no timeout 
   rt.unmount()
   await flush()
 
-  const originalSetTimeout = globalThis.setTimeout
+  const originalSetTimeout = /** @type {any} */ (globalThis.setTimeout)
   let timersArmed = 0
-  globalThis.setTimeout = (...args) => {
+  globalThis.setTimeout = /** @type {any} */ ((...args) => {
     timersArmed += 1
     return originalSetTimeout(...args)
-  }
+  })
   try {
     pendingSave.resolve(true)
     await pendingSave.promise

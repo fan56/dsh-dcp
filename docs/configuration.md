@@ -4,7 +4,7 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 
 ## 配置入口（三条路）
 
-1. **Web / Desktop 可视化配置**：点击左侧导航栏 **DCP 压缩**（配置只在左侧栏入口提供；插件详情页只保留包详情，不含配置表单）即可查看实时统计、套用快捷预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 和 `protectedFilePatterns` 标签列表）。所有可编辑键在宿主侧均声明为 `.volatile()`，保存后通过 `loader/volatile-update` 立即生效，无需重启。
+1. **Web / Desktop 可视化配置**：点击左侧导航栏 **DCP 压缩**（配置只在左侧栏入口提供；Plugins → dsh-dcp 页面显示的是插件包详情——说明文档、版本、来源——没有配置项）即可查看实时统计、套用快捷预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 和 `protectedFilePatterns` 标签列表）。所有可编辑键在宿主侧均声明为 `.volatile()`，保存后通过 `loader/volatile-update` 立即生效，无需重启。
 2. **会话内临时调参**：`/dcp set <键> <值>`，只影响当前会话，重启失效。
 3. **持久化**：dsh-dcp 挂载块的 `config:` 段。两条挂载路径写的默认块相同：
 
@@ -79,7 +79,7 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 Compacted 42 history items (~613 tokens) deterministically — no LLM call used.
 
 > /dcp status
-dsh-dcp 0.15.2 — deterministic compaction backend (zero LLM summarization calls)
+dsh-dcp 0.17.0 — deterministic compaction backend (zero LLM summarization calls)
 config: dedup=true purgeErrors=true maxItems=10 maxItemChars=200 maxSummaryTokens=2048 language=zh tokenEstimate=cjk protectedTools=[write, edit, apply_patch] thresholdRatio=0.7 roundInterval=50 notice=false onModelSwitch=notice minTokens=32768
 stats: 2 compactions, ~666 tokens shadowed, 2 LLM summary calls avoided
 per-session: session-1 (2 compactions, ~666 tokens)
