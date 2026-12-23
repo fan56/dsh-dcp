@@ -1,0 +1,137 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { DcpEngine } from '../lib/index.js'
+import { scanCompactionProviders, OFFICIAL_PACKAGE } from '../lib/coexist.js'
+import { createMockCtx } from './helpers/mock-ctx.js'
+
+const kIsolate = Symbol.for('cordis.isolate')
+
+/** Engine's registration context (protected on Service's type). */
+const ctxOf = (engine) => /** @type {any} */ (engine).ctx
+
+const dcpEntry = {
+  id: 'dsh-dcp',
+  options: { id: 'dsh-dcp', name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js' },
+}
+
+const replacementEntry = {
+  id: 'compaction-basic',
+  options: { id: 'compaction-basic', name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js' },
+}
+
+/** Context whose fiber is the DcpEngine entry under test. */
+function engineCtx(entry, options = {}) {
+  return createMockCtx({
+    ...options,
+    fiber: { state: 2, name: 'DcpEngine', entry },
+  })
+}
+
+/**
+ * Seed an ACTIVE compaction provider in the root scope, owned by a different
+ * fiber (the mock's provide always uses the root ctx's own fiber, so rewrite
+ * the store record's ctx to a separate fiber).
+ */
+function seedRootProvider(ctx, value, entryId, entryName, state = 2) {
+  const dispose = ctx.reflect.provide('compaction', value)
+  const rootKey = ctx[kIsolate].compaction
+  const fiber = {
+    name: 'OtherEngine',
+    state,
+    entry: { id: entryId, options: { id: entryId, name: entryName } },
+  }
+  ctx.reflect.store[rootKey] = { name: 'compaction', ctx: { fiber }, value }
+  return { dispose, rootKey }
+}
+
+test('default insert mount registers compaction in an isolated scope', () => {
+  const ctx = engineCtx(dcpEntry)
+  const engine = new DcpEngine(ctx, {})
+  assert.equal(ctx.get('compaction'), undefined, 'root compaction scope stays free')
+  assert.notEqual(ctxOf(engine), ctx, 'engine holds an isolated scope')
+  assert.equal(ctxOf(engine).get('compaction'), engine)
+
+  const scan = scanCompactionProviders(ctx, ctx.fiber, engine)
+  assert.equal(scan.error, null)
+  assert.equal(scan.mine.length, 1)
+  assert.equal(scan.mine[0].entryId, 'dsh-dcp')
+  assert.equal(scan.official.length, 0)
+  assert.equal(scan.others.length, 0)
+  assert.equal(scan.rootHeld, null)
+  assert.deepEqual(ctx.__warnings, [])
+})
+
+test('an official provider already on the root stays rootHeld while dsh-dcp isolates', () => {
+  const ctx = engineCtx(dcpEntry)
+  const official = { config: { auto: true } }
+  const { dispose } = seedRootProvider(ctx, official, 'compaction-basic', OFFICIAL_PACKAGE)
+  const engine = new DcpEngine(ctx, {})
+  assert.equal(ctx.get('compaction'), official, 'official engine keeps the root scope')
+  assert.notEqual(ctxOf(engine), ctx)
+  assert.notEqual(ctx.get('compaction'), engine)
+
+  const scan = scanCompactionProviders(ctx, ctx.fiber, engine)
+  assert.equal(scan.error, null)
+  assert.equal(scan.rootHeld?.entryId, 'compaction-basic')
+  assert.equal(scan.rootHeld?.classify, 'official')
+  assert.equal(scan.rootActive, scan.rootHeld)
+  assert.equal(scan.mine.length, 1)
+  assert.equal(scan.official.length, 1)
+  dispose()
+})
+
+test('a replacement mount with a free root registers on the root and warns', () => {
+  const ctx = engineCtx(replacementEntry)
+  const engine = new DcpEngine(ctx, {})
+  assert.equal(ctxOf(engine), ctx, 'replacement mount keeps the entry ctx')
+  assert.equal(ctx.get('compaction'), engine)
+
+  const scan = scanCompactionProviders(ctx, ctx.fiber, engine)
+  assert.equal(scan.error, null)
+  assert.equal(scan.mine.length, 1)
+  assert.equal(scan.mine[0].sameScopeAsRoot, true)
+  assert.equal(scan.rootHeld, scan.mine[0])
+  assert.equal(scan.others.length, 0)
+
+  assert.equal(ctx.__warnings.length, 1)
+  const warning = ctx.__warnings[0]
+  assert.match(warning, /replacement mount/i)
+  assert.ok(warning.includes('@deepseek-ai/dsh-compaction-basic'))
+  assert.ok(warning.includes('auto: false'))
+  assert.ok(warning.includes('- insert:'))
+  assert.ok(warning.includes('dsh-dcp'))
+})
+
+test('a replacement mount isolates when the root is held by another active engine', () => {
+  const ctx = engineCtx(replacementEntry)
+  const other = { config: { auto: true } }
+  const { dispose } = seedRootProvider(ctx, other, 'third', 'third-compactor')
+  const engine = new DcpEngine(ctx, {})
+  assert.notEqual(ctxOf(engine), ctx, 'isolated away from the occupied root')
+  assert.equal(ctx.get('compaction'), other, 'other engine keeps the root scope')
+  assert.equal(ctxOf(engine).get('compaction'), engine)
+  assert.deepEqual(ctx.__warnings, [])
+
+  const scan = scanCompactionProviders(ctx, ctx.fiber, engine)
+  assert.equal(scan.rootHeld?.entryId, 'third')
+  assert.equal(scan.others.length, 1)
+  assert.equal(scan.mine.length, 1)
+  dispose()
+})
+
+test('a missing reflect store isolates instead of throwing', () => {
+  const ctx = engineCtx(dcpEntry)
+  ctx.reflect.store = undefined
+  const engine = new DcpEngine(ctx, {})
+  assert.notEqual(ctxOf(engine), ctx)
+  assert.equal(ctx.get('compaction'), undefined)
+  assert.equal(ctxOf(engine).get('compaction'), engine)
+})
+
+test('a ctx without isolate falls back to root registration without throwing', () => {
+  const ctx = engineCtx(dcpEntry)
+  ctx.isolate = undefined
+  const engine = new DcpEngine(ctx, {})
+  assert.equal(ctxOf(engine), ctx)
+  assert.equal(ctx.get('compaction'), engine)
+})

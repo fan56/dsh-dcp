@@ -18,21 +18,22 @@ const invocation = (rawInput, extra = {}) => ({
 })
 
 const identityCtx = () => ({ compaction: { compactNow: async () => null } })
+const compactionEngine = (compactNow) => ({ ...mockEngine(), compactNow })
 
 test('/dcp with no arguments compacts now', async () => {
   const ok = { shadowedSeqs: [1, 2], shadowedTokenCount: 321, summarySeq: 7 }
-  const result = await executeDcp({ compaction: { compactNow: async () => ok } }, invocation(''), mockEngine(), '1.2.3')
+  const result = await executeDcp({}, invocation(''), compactionEngine(async () => ok), '1.2.3')
   assert.equal(result.kind, 'success')
   assert.ok(result.text.includes('2 history items'))
   assert.equal(result.sourceEventSeq, 7)
 
-  const empty = await executeDcp(identityCtx(), invocation(''), mockEngine(), '1.2.3')
+  const empty = await executeDcp({}, invocation(''), compactionEngine(async () => null), '1.2.3')
   assert.ok(empty.text.includes('No compactable history'))
 })
 
 test('/dcp compact is the same seam as the bare command', async () => {
   const ok = { shadowedSeqs: [1], shadowedTokenCount: 5, summarySeq: 3 }
-  const result = await executeDcp({ compaction: { compactNow: async () => ok } }, invocation('   compact  '), mockEngine(), 'v')
+  const result = await executeDcp({}, invocation('   compact  '), compactionEngine(async () => ok), 'v')
   assert.equal(result.kind, 'success')
   assert.equal(result.sourceEventSeq, 3)
 })
@@ -176,26 +177,25 @@ test('/dcp set output includes a persistence snippet', async () => {
 test('/dcp compact maps results and classified failures', async () => {
   const ok = { shadowedSeqs: [1, 2, 3], shadowedTokenCount: 999, summarySeq: 42 }
   const withResult = await executeDcp(
-    { compaction: { compactNow: async () => ok } }, invocation('compact'), mockEngine(), 'v',
+    {}, invocation('compact'), compactionEngine(async () => ok), 'v',
   )
   assert.equal(withResult.kind, 'success')
   assert.ok(withResult.text.includes('3 history items'))
   assert.ok(withResult.text.includes('no LLM call'))
   assert.equal(withResult.sourceEventSeq, 42)
 
-  const nullResult = await executeDcp(identityCtx(), invocation('compact'), mockEngine(), 'v')
+  const nullResult = await executeDcp({}, invocation('compact'), compactionEngine(async () => null), 'v')
   assert.ok(nullResult.text.includes('No compactable history'))
 
   const busy = await executeDcp(
-    { compaction: { compactNow: async () => { throw new ManualCompactionError('busy', 'x') } } },
-    invocation('compact'), mockEngine(), 'v',
+    {}, invocation('compact'), compactionEngine(async () => { throw new ManualCompactionError('busy', 'x') }), 'v',
   )
   assert.equal(busy.kind, 'error')
   assert.ok(busy.text.includes('not idle'))
 
   const cancelled = await executeDcp(
-    { compaction: { compactNow: async () => { throw new ManualCompactionError('cancelled', 'x') } } },
-    invocation('compact', { signal: AbortSignal.abort() }), mockEngine(), 'v',
+    {}, invocation('compact', { signal: AbortSignal.abort() }),
+    compactionEngine(async () => { throw new ManualCompactionError('cancelled', 'x') }), 'v',
   )
   assert.equal(cancelled.kind, 'error')
   assert.ok(cancelled.text.includes('cancelled'))

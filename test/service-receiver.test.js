@@ -118,12 +118,16 @@ test('compactRegion on derived receivers records stats on the original engine', 
   assert.equal(engine.dcpStats.shadowedTokens, 10)
 })
 
-test('/dcp compact through a mixin-style ctx.compaction returns a classified failure, not a TypeError', async () => {
-  const engine = new DcpEngine(createMockCtx(), {})
-  // command-compact and /dcp compact read ctx.compaction; the registry hands
-  // out derived receivers, so simulate the exact production shape.
+test('/dcp compact reaches engine.compactNow without ctx.compaction and classifies the failure', async () => {
   const ctx = createMockCtx()
-  ctx.compaction = withProps(ctx, engine)
+  const engine = new DcpEngine(ctx, {})
+  assert.equal(ctx.compaction, undefined, 'ctx carries no compaction service property')
+  let calls = 0
+  const original = engine.compactNow
+  engine.compactNow = function (...args) {
+    calls += 1
+    return original.apply(this, args)
+  }
   const invocation = {
     rawInput: 'compact',
     agent: fakeAgent(fakeSession('cmd')),
@@ -131,7 +135,28 @@ test('/dcp compact through a mixin-style ctx.compaction returns a classified fai
     commandId: undefined,
   }
   const result = await executeDcp(ctx, invocation, engine, 'test')
+  assert.equal(calls, 1, 'engine.compactNow was invoked directly')
   assert.equal(result.kind, 'error')
   assert.ok(!/private member/.test(result.text), result.text)
-  assert.ok(result.text.length > 0)
+  assert.ok(!/TypeError/.test(result.text), result.text)
+  assert.ok(result.text.includes('idle'), result.text)
+})
+
+test('/dcp compact returns the success text from engine.compactNow', async () => {
+  const ctx = createMockCtx()
+  const engine = new DcpEngine(ctx, {})
+  const stubbed = /** @type {any} */ (engine)
+  stubbed.compactNow = async () => ({ shadowedSeqs: [1], shadowedTokenCount: 3, summarySeq: 2 })
+  const invocation = {
+    rawInput: 'compact',
+    agent: fakeAgent(fakeSession('cmd-ok')),
+    signal: new AbortController().signal,
+    commandId: 'cmd-1',
+  }
+  const result = await executeDcp(ctx, invocation, engine, 'test')
+  assert.equal(result.kind, 'success')
+  assert.equal(result.sourceEventSeq, 2)
+  assert.ok(result.text.includes('1 history items'), result.text)
+  assert.ok(result.text.includes('~3 tokens'), result.text)
+  assert.ok(result.text.includes('no LLM call'), result.text)
 })
