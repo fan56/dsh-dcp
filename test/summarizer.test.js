@@ -614,3 +614,101 @@ test('summarizeDeterministically still accepts valid messages and empty input af
   assert.equal(summarizeDeterministically({ messages: [] }, dcp).summary[0].text, '')
   assert.equal(summarizeDeterministically({ messages: [user('hi')] }, dcp).provider, 'dsh-dcp')
 })
+
+test('summarizeDeterministically treats messages without source or with null source as ordinary messages', () => {
+  for (const source of [undefined, null]) {
+    const message = /** @type {any} */ ({ id: 'u', role: 'user', content: [{ type: 'text', text: 'plain request without producer metadata' }] })
+    if (source !== undefined) message.source = source
+    const result = summarizeDeterministically({ messages: [message] }, dcp, regionEstimator)
+    const text = result.summary[0].text
+    assert.equal(result.provider, 'dsh-dcp')
+    assert.ok(text.includes('plain request without producer metadata'), `source=${String(source)} must be summarized as ordinary user text`)
+  }
+})
+
+/** Pins region messages to a large token count while pricing synthetic summary candidates by size. */
+const regionEstimator = (message) => (message.id === undefined ? estimate(message) : 10000)
+
+function duplicateEditRegion() {
+  return [
+    user('Edit the same file twice'),
+    assistant([toolCall('e1', 'fs.edit', { file_path: '/app/src/a.js' })]),
+    toolResult('e1', ['applied']),
+    assistant([toolCall('e2', 'fs.edit', { file_path: '/app/src/a.js' })]),
+    toolResult('e2', ['applied']),
+  ]
+}
+
+test('protectedTools default protects write tools while explicit [] restores the dedup note', () => {
+  const region = duplicateEditRegion()
+  const omitted = summarizeDeterministically({ messages: region }, { ...dcp }, regionEstimator).summary[0].text
+  const explicitEmpty = summarizeDeterministically({ messages: region }, { ...dcp, protectedTools: [] }, regionEstimator).summary[0].text
+  assert.ok(!omitted.includes('ran 2x'), 'omitting protectedTools must protect write/edit tools from dedup folding')
+  assert.ok(explicitEmpty.includes('ran 2x'), 'protectedTools: [] must restore the dedup note')
+})
+
+test('summarizeDeterministically rejects a non-function estimator with TypeError', () => {
+  assert.throws(
+    () => summarizeDeterministically({ messages: sampleRegion() }, dcp, /** @type {any} */ ('x')),
+    (/** @type {any} */ error) =>
+      error instanceof TypeError
+      && error.message.includes('estimateMessageLike must be a function')
+      && error.message.includes('(got "x")'),
+    'non-function estimator must throw TypeError naming the parameter and received value',
+  )
+})
+
+test('summarizeDeterministically validates dcp and estimator before the empty-array early return', () => {
+  assert.throws(
+    () => summarizeDeterministically({ messages: [] }, { maxSummaryTokens: 0 }),
+    (/** @type {any} */ error) => error instanceof TypeError && error.message.includes('maxSummaryTokens'),
+    'empty messages with invalid dcp must still throw',
+  )
+  assert.throws(
+    () => summarizeDeterministically({ messages: [] }, /** @type {any} */ (null)),
+    (/** @type {any} */ error) => error instanceof TypeError && error.message.includes('dcp'),
+    'empty messages with non-object dcp must still throw',
+  )
+  assert.throws(
+    () => summarizeDeterministically({ messages: [] }, dcp, /** @type {any} */ ('x')),
+    (/** @type {any} */ error) => error instanceof TypeError && error.message.includes('estimateMessageLike must be a function'),
+    'empty messages with non-function estimator must still throw',
+  )
+})
+
+test('summarizeDeterministically reports the offending estimator return value', () => {
+  const input = { messages: sampleRegion() }
+  const cases = [
+    { value: Number.POSITIVE_INFINITY, rendered: 'Infinity' },
+    { value: 'many', rendered: '"many"' },
+  ]
+  for (const { value, rendered } of cases) {
+    assert.throws(
+      () => summarizeDeterministically(input, dcp, () => /** @type {any} */ (value)),
+      (/** @type {any} */ error) =>
+        error instanceof TypeError
+        && error.message.includes('estimateMessageLike must return a finite number')
+        && error.message.includes(`(got ${rendered})`),
+      `estimator returning ${String(value)} must include (got ${rendered})`,
+    )
+  }
+})
+
+test('summarizeDeterministically rejects non-object content blocks with their index', () => {
+  const cases = [
+    { block: null, rendered: 'null' },
+    { block: 'x', rendered: '"x"' },
+  ]
+  for (const { block, rendered } of cases) {
+    const message = /** @type {any} */ ({ role: 'user', content: [{ type: 'text', text: 'hi' }, block], source: { kind: 'user' } })
+    assert.throws(
+      () => summarizeDeterministically({ messages: [message] }, dcp),
+      (/** @type {any} */ error) =>
+        error instanceof TypeError
+        && error.message.includes('messages[0].content[1]')
+        && error.message.includes('must be an object')
+        && error.message.includes(`(got ${rendered})`),
+      `content block ${JSON.stringify(block)} must throw TypeError naming the index and value`,
+    )
+  }
+})

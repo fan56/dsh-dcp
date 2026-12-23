@@ -15,14 +15,14 @@ const text = summary[0].text
 ```
 
 - Pure, synchronous, deterministic: identical input always yields identical output, with zero model calls.
-- Requires no activated dsh-dcp plugin and no Cordis; at runtime the module graph only references the `@deepseek-ai/dsh-compaction/checkpoint` leaf subpath plus local `lib/config.js` and `lib/patterns.js`.
+- Requires no activated dsh-dcp plugin and no Cordis; at runtime the module graph only references the `@deepseek-ai/dsh-compaction/checkpoint` leaf subpath plus local `lib/config.js`, `lib/patterns.js`, and `lib/show-value.js`.
 - The same subpath also exports `estimateMessageTokens(message, mode?)` so callers can recompute the default heuristic.
 
 ## Inputs
 
 `summarizeDeterministically(input, dcp?, estimateMessageLike?)`
 
-- `input`: `{ messages }`; `messages` must be an array, and each element must be an object whose `content` is an array (see `DcpSummaryMessage` in `types/summarizer.d.ts` — a loose subset of the host message shape, extra fields ignored).
+- `input`: `{ messages }`; `messages` must be an array, each element must be an object whose `content` is an array, and each `content` element must be an object (see `DcpSummaryMessage` in `types/summarizer.d.ts` — a loose subset of the host message shape, extra fields ignored; `messages`/`content` are declared readonly arrays so a host `Message[]` is directly assignable). A message may omit `source` or pass `source: null`; both are treated as an ordinary message without producer metadata.
 - `dcp`: optional, may be partial. Omitted fields take the `DEFAULTS` in `lib/config.js`; the fields the summarizer actually reads:
 
 | Field | Default | Meaning |
@@ -37,7 +37,7 @@ const text = summary[0].text
 | `protectedTools` | `['write', 'edit', 'apply_patch']` | Protected tool list |
 | `protectedFilePatterns` | `[]` | Protected file glob list |
 
-- Other known dsh-dcp config keys (`pruneBeforeCompact`, `purgeErrorTurns`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`) are still validated by `validateDcpConfig` when present, but the summarizer does not read their values.
+- Other known dsh-dcp config keys (`pruneBeforeCompact`, `purgeErrorTurns`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`) are still validated by the rules shared with the plugin config when present, but the summarizer does not read their values.
 - Unknown keys are ignored: neither validated nor copied into the resolved config.
 - `estimateMessageLike`: optional token estimator, see below.
 
@@ -57,8 +57,9 @@ Every validation failure throws a `TypeError` whose message names the field and 
 | `estimateMessageLike` returns a non-number or non-finite value | `summarizeDeterministically: estimateMessageLike must return a finite number (got ...)` |
 | `messages[i]` not an object | `summarizeDeterministically: messages[i] must be an object (got ...)` |
 | `messages[i].content` not an array | `summarizeDeterministically: messages[i].content must be an array (got ...)` |
+| `messages[i].content[j]` not an object | `summarizeDeterministically: messages[i].content[j] must be an object (got ...)` |
 
-Validation order: `input` shape → `dcp` object and fields → `estimateMessageLike` is a function → early return for an empty array → per-element `messages[i]` and `messages[i].content`. An empty input therefore still validates `dcp` fields and the estimator type, but never invokes the estimator.
+Validation order: `input` shape → `dcp` object and fields → `estimateMessageLike` is a function → early return for an empty array → per-element `messages[i]`, `messages[i].content`, and its elements `messages[i].content[j]`. An empty input therefore still validates `dcp` fields and the estimator type, but never invokes the estimator.
 
 ## Return shape
 
@@ -89,6 +90,8 @@ Validation order: `input` shape → `dcp` object and fields → `estimateMessage
 ```
 
 No error (provided `input`/`dcp`/estimator types are valid); the estimator is not invoked.
+
+Callers should not call this on an empty region: the empty text returned is not a submittable checkpoint (the host requires at least one non-empty text block and the summary must be smaller than the replaced interval). On an empty region the caller should no-op instead of constructing a checkpoint message for it.
 
 ## Language
 
@@ -122,4 +125,8 @@ The minimal promise covers only:
 - Omitting `protectedTools` now defaults to `['write', 'edit', 'apply_patch']` (previously a library call omitting it behaved like `[]`).
 - Invalid input or config throws an explanatory `TypeError` naming the field and value (previously a `NaN` budget or a deep bare error).
 - `./summarizer` no longer pulls Cordis into the runtime graph (now the `@deepseek-ai/dsh-compaction/checkpoint` leaf subpath).
-- `resolveDcpConfig` exported from `@aiwayds/dsh-dcp/config` now throws `TypeError` on validation failure (previously `Error`); rule wording is unchanged and a `(got <value>)` suffix is appended.
+- `resolveDcpConfig` exported from `@aiwayds/dsh-dcp/config` now throws `TypeError` on validation failure (previously `Error`); `maxItems`/`maxItemChars`/`maxSummaryTokens` changed from `DcpConfig: <field> (<value>) must be a positive integer` to `DcpConfig: <field> must be a positive integer (got <value>)`, while the other 12 fields keep their rule wording and only append `(got <value>)` (string values are JSON-quoted).
+- An `estimateMessageLike` returning a non-number or non-finite value (`NaN`, `Infinity`, a string, …) now throws `TypeError` (previously it silently produced a result).
+- A partial `dcp` config now fills omitted fields from `DEFAULTS` (previously missing fields surfaced deep bare errors).
+- Messages omitting `source` or passing `source: null` are treated as ordinary messages (previously the checkpoint predicate threw a bare `TypeError`).
+- Each `messages[i].content` element must be an object, otherwise an indexed `TypeError` is thrown.

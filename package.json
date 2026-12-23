@@ -22,7 +22,7 @@
   },
   "files": [
     "lib",
-    "types",
+    "types/summarizer.d.ts",
     "client",
     "scripts",
     "skills",

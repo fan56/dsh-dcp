@@ -6,16 +6,17 @@ All notable changes to dsh-dcp are documented here. The format follows
 ## [0.18.0] - 2026-12-23
 
 ### Added
-- **`./summarizer` type declarations and contract docs** — `types/summarizer.d.ts` declares `summarizeDeterministically` and `estimateMessageTokens` plus the loose input/options/result shapes; `exports["./summarizer"]` now carries a `types` condition (`./types/summarizer.d.ts` before the `default` JS entry) and `files` ships `types`. `docs/summarizer-contract.md` / `docs/summarizer-contract.en.md` document inputs, validation errors, return shape, budget boundary, estimator convention, and the promised surface; both READMEs link to them.
+- **`./summarizer` type declarations and contract docs** — `types/summarizer.d.ts` declares `summarizeDeterministically` and `estimateMessageTokens` plus the loose input/options/result shapes; `exports["./summarizer"]` now carries a `types` condition (`./types/summarizer.d.ts` before the `default` JS entry) and `files` ships exactly `types/summarizer.d.ts` (the dev-only fixture stays out of the tarball). `docs/summarizer-contract.md` / `docs/summarizer-contract.en.md` document inputs, validation errors, return shape, budget boundary, estimator convention, and the promised surface; both READMEs link to them.
 - **Consumer type fixture (`types/consumer.fixture.ts`)** — imports `@aiwayds/dsh-dcp/summarizer` by package name and asserts valid calls plus `@ts-expect-error` rejections for `dcp: null`, non-array `messages`, non-number `maxSummaryTokens`, and `language: 'fr'`. `tsconfig.types.json` checks it with `skipLibCheck: false`; `npm run check` runs both the existing project check and the fixture check.
 
 ### Changed
 - **Summarizer contract behavior (0.18.0)** — empty `messages` now returns `summary: [{ type: 'text', text: '' }]` instead of the first 40 characters of a generated summary; omitting `protectedTools` defaults to `['write', 'edit', 'apply_patch']` (previously a library call omitting it behaved like `[]`); invalid input/config throws a descriptive `TypeError` naming the field and received value (previously a `NaN` budget or a deep bare error); `./summarizer` no longer pulls Cordis into the runtime graph (now the `@deepseek-ai/dsh-compaction/checkpoint` leaf subpath). Package version is `0.18.0`.
-- **`resolveDcpConfig` validation errors** — `@aiwayds/dsh-dcp/config`'s `resolveDcpConfig` (via the extracted `validateDcpConfig`) now throws `TypeError` instead of `Error` on invalid fields; the rule wording is unchanged and a `(got <value>)` suffix is appended.
+- **`resolveDcpConfig` validation errors** — `@aiwayds/dsh-dcp/config`'s `resolveDcpConfig` now throws `TypeError` instead of `Error` on invalid fields; `maxItems`/`maxItemChars`/`maxSummaryTokens` changed from `DcpConfig: <field> (<value>) must be a positive integer` to `DcpConfig: <field> must be a positive integer (got <value>)`, while the other 12 fields keep their rule wording and only append `(got <value>)` (string values are JSON-quoted).
+- **Summarizer runtime edge cases** — an `estimateMessageLike` returning a non-number or non-finite value (`NaN`, `Infinity`, a string, …) now throws `TypeError` (previously it silently produced a result); a partial `dcp` config fills omitted fields from `DEFAULTS` (previously missing fields surfaced deep bare errors); a message omitting `source` or passing `source: null` is treated as an ordinary message (previously the checkpoint predicate threw a bare `TypeError`); each `messages[i].content` element must be an object, otherwise an indexed `TypeError` names `messages[i].content[j]`.
 
 ### Fixed
 - Missing `maxSummaryTokens` produced a `NaN` budget that skipped trimming entirely; omitted `dcp` now resolves defaults so trimming runs against `2048` (or the region-scaled target).
-- Malformed `input`, `messages` elements, or `dcp` surfaced deep bare errors; they now throw a `TypeError` naming the offending field/index and received value.
+- Malformed `input`, `messages` elements or `content` elements, or `dcp` surfaced deep bare errors; they now throw a `TypeError` naming the offending field/index and received value.
 
 ## [0.17.2] - 2026-12-23
 

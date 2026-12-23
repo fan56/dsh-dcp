@@ -31,11 +31,12 @@ export interface DcpSummaryContentBlock {
   name?: string
   /** JSON-encoded arguments string of a `'tool-call'` block. */
   arguments?: string
-  [key: string]: unknown
 }
 
 /**
- * Producer metadata attached to a message, as read by the summarizer.
+ * Producer metadata attached to a message, as read by the summarizer. A
+ * message may omit `source` or pass `source: null`; both are treated as a
+ * message without producer metadata.
  *
  * `kind` separates user text, prior checkpoints, injected context and dsh-dcp
  * notices; `form` / `summary` / `callId` are consulted for notice rows,
@@ -46,34 +47,34 @@ export interface DcpMessageSource {
   form?: string
   summary?: string
   callId?: string
-  [key: string]: unknown
 }
 
 /**
  * Loose subset of the host message shape that the summarizer reads.
  *
  * This is not the host's `Message` type: extra host fields are allowed and
- * ignored. `content` must be an array (the summarizer throws `TypeError`
- * naming `messages[i].content` otherwise).
+ * ignored, and `content` is `readonly` so a host `Message` (whose `content`
+ * is a readonly array and whose type is an interface without an index
+ * signature) is directly assignable. `content` must be an array at runtime
+ * (the summarizer throws `TypeError` naming `messages[i].content` otherwise).
  */
 export interface DcpSummaryMessage {
   /** Message role (`'user'`, `'assistant'`, `'tool'`, or other). */
   role?: string
   /** Content blocks; only `'text'` and `'tool-call'` blocks are inspected. */
-  content: DcpSummaryContentBlock[]
-  /** Optional producer metadata (source kind/form/summary/callId). */
-  source?: DcpMessageSource
+  content: readonly DcpSummaryContentBlock[]
+  /** Optional producer metadata (source kind/form/summary/callId); `null` is treated like omission. */
+  source?: DcpMessageSource | null
   /** True when a role-`'tool'` result is a tool error. */
   isError?: boolean
   /** Tool-call id linking a role-`'tool'` result to its call. */
   toolCallId?: string
-  [key: string]: unknown
 }
 
 /** Input object accepted by {@link summarizeDeterministically}. */
 export interface DcpSummaryInput {
   /** Replayed region messages in surface order. */
-  messages: DcpSummaryMessage[]
+  messages: readonly DcpSummaryMessage[]
 }
 
 /**
@@ -100,9 +101,9 @@ export interface DcpSummaryOptions {
   /** Collapse older errors into an elision note. Default `true`. */
   purgeErrors?: boolean
   /** Tool names/patterns shielded from dedup folding. Default `['write', 'edit', 'apply_patch']`. */
-  protectedTools?: string[]
+  protectedTools?: readonly string[]
   /** File glob patterns shielded from pruning and sorted first. Default `[]`. */
-  protectedFilePatterns?: string[]
+  protectedFilePatterns?: readonly string[]
   [key: string]: unknown
 }
 
