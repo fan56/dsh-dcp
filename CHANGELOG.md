@@ -3,6 +3,11 @@
 All notable changes to dsh-dcp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.17.1] - 2026-12-23
+
+### Added
+- **Optional Tier-A `ctx.uiSurface` integration for `dsh-opentui`**: added zero-dependency `lib/ui-surface.js` registering status pill `status` and 2-tab panel `overview` (`Overview & Stats` / `Policy & Knobs`), `/dcp ui|panel|面板` with status-text fallback, `forPlugin('@aiwayds/dsh-dcp')` namespace isolation, and Cordis 4-safe property lookup.
+
 ## [0.17.0] - 2026-12-22
 
 ### Added
