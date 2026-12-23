@@ -5,7 +5,9 @@
  * - defaults to the home patch (`$DSH_HOME/cordis.patch.yml`, usually
  *   `~/.dsh/cordis.patch.yml`); `--profile <name>` targets that profile's
  *   patch; a positional argument targets an explicit file path
- * - backs up an existing file to `<file>.bak.<YYYYMMDD-HHMM>` before touching it
+ * - backs up an existing file to `<file>.bak.<YYYYMMDD-HHMMSS>` (a `-1`, `-2`
+ *   suffix is added if a backup for the same second already exists) before
+ *   touching it
  * - appends only the dsh-dcp mount block — the user's own entries and
  *   comments are never rewritten; the official compaction engine stays loaded
  *   with its automatic compaction switched off (config.auto: false)
@@ -13,8 +15,12 @@
  *   `compaction-basic` entry
  * - migrates old setup blocks in place on upgrade: a setup-written
  *   `compaction-basic` entry with `disabled: true` becomes `config: { auto: false }`
- *   (that single line only; the rest of the file is untouched), so `/compact`
- *   keeps working on the official engine after the isolated-scope change
+ *   (merging `auto: false` into an existing `config:` block when there is one;
+ *   the rest of the file is untouched), written atomically via a same-directory
+ *   temp file and rename; blocks with an inline/empty/auto-bearing config are
+ *   left untouched with manual instructions. If dsh-dcp is mounted but a
+ *   `compaction-basic` entry is still disabled outside the auto-migrated block,
+ *   setup warns with the line and manual fix.
  * - refuses to double-mount: if dsh-dcp is already a bundle in any affected
  *   profile, it aborts (use `--force` to override)
  * - generates the file fresh when it does not exist
@@ -31,7 +37,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { planPatch, planRemoval, hasEntry, isMounted, backupStamp, findBundledProfiles } from '../lib/setup.js'
+import { planPatch, planRemoval, hasEntry, isMounted, backupPath, findBundledProfiles, inspectBasicEntries } from '../lib/setup.js'
 
 const PKG = '@aiwayds/dsh-dcp'
 const pkgRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -55,6 +61,44 @@ function parseArgs(argv) {
   return { target: path.join(home(), 'cordis.patch.yml'), kind: 'home', force, remove }
 }
 
+/** Write `content` to `file` atomically: same-directory temp file then rename. */
+function atomicWrite(file, content) {
+  const dir = path.dirname(file)
+  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
+  let fd
+  try {
+    fd = fs.openSync(tmp, 'w')
+    fs.writeFileSync(fd, content)
+    fs.fsyncSync(fd)
+    fs.closeSync(fd)
+    fd = undefined
+    fs.renameSync(tmp, file)
+  } catch (error) {
+    if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* ignore */ } }
+    try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ }
+    throw error
+  }
+}
+
+/** Warn per residual compaction-basic entry shape after `--remove`. */
+function warnResidualBasic(text) {
+  const entries = inspectBasicEntries(text)
+  if (entries.length === 0) return
+  const disabled = entries.filter((entry) => entry.disabled)
+  const autoOn = entries.filter((entry) => !entry.disabled && entry.auto !== false)
+  const parts = []
+  for (const entry of disabled) {
+    parts.push(`compaction-basic at line ${entry.line} is still disabled: true, so /compact is unavailable`)
+  }
+  for (const entry of autoOn) {
+    parts.push(`compaction-basic at line ${entry.line} does not set config: { auto: false }, so the official automatic compaction stays on`)
+  }
+  if (parts.length === 0) {
+    parts.push('compaction-basic sets config: { auto: false } (official automatic compaction stays off; /compact stays with the official engine)')
+  }
+  console.warn(`WARN: a compaction-basic entry remains in this patch file — ${parts.join('; ')}. Remove it by hand if it is not meant for dsh-dcp.`)
+}
+
 const { target, kind, profileName, force, remove } = parseArgs(process.argv.slice(2))
 
 if (remove) {
@@ -70,7 +114,7 @@ if (remove) {
     if (plan.note) console.log(`note: ${plan.note}`)
     process.exit(0)
   }
-  const backup = `${target}.bak.${backupStamp()}`
+  const backup = backupPath(target)
   fs.copyFileSync(target, backup)
   console.log(`backup: ${backup}`)
   if (plan.text === '') {
@@ -80,9 +124,7 @@ if (remove) {
     fs.writeFileSync(target, plan.text)
     console.log(`removed the dsh-dcp mount block from ${target}`)
   }
-  if (plan.text !== '' && hasEntry(plan.text, 'compaction-basic')) {
-    console.warn('WARN: a compaction-basic entry remains in this patch file — the stock summarizer keeps its auto compaction switched off; remove that entry by hand if it was only for dsh-dcp.')
-  }
+  if (plan.text !== '') warnResidualBasic(plan.text)
   if (plan.text !== '' && isMounted(plan.text)) {
     console.warn('WARN: another dsh-dcp mount remains in this patch file — leaving it alone.')
   }
@@ -101,10 +143,10 @@ if (plan.action === 'skip') {
   process.exit(0)
 }
 if (plan.action === 'migrate') {
-  const backup = `${target}.bak.${backupStamp()}`
+  const backup = backupPath(target)
   fs.copyFileSync(target, backup)
   console.log(`backup: ${backup}`)
-  fs.writeFileSync(target, plan.text)
+  atomicWrite(target, plan.text)
   console.log(`migrated the official compaction-basic entry from disabled: true to config: { auto: false } in ${target}`)
   console.log('restart dsh, then run /dcp status to verify.')
   process.exit(0)
@@ -132,7 +174,7 @@ if (affected.length > 0 && force) {
 if (plan.note) console.warn(`WARN: ${plan.note}`)
 if (existed) {
   // back up the user's file only now that we know we will modify it
-  const backup = `${target}.bak.${backupStamp()}`
+  const backup = backupPath(target)
   fs.copyFileSync(target, backup)
   console.log(`backup: ${backup}`)
 }

@@ -167,3 +167,85 @@ test('setup.mjs --remove reports when nothing matches and leaves the file untouc
     assert.deepEqual(backupsIn(dir, 'cordis.patch.yml'), [])
   })
 })
+
+test('setup.mjs twice within the same second produces two distinct backups', () => {
+  withTemp((dir) => {
+    const target = join(dir, 'cordis.patch.yml')
+    const original = `# user header\n` + oldBlock()
+    writeFileSync(target, original)
+    const first = runSetup([target])
+    assert.equal(first.status, 0, first.stderr)
+    const firstBackup = /backup: (.+)/.exec(first.stdout)?.[1]
+    assert.ok(firstBackup)
+    writeFileSync(target, original)
+    const second = runSetup([target])
+    assert.equal(second.status, 0, second.stderr)
+    const secondBackup = /backup: (.+)/.exec(second.stdout)?.[1]
+    assert.ok(secondBackup)
+    assert.notEqual(secondBackup, firstBackup, 'second backup must not overwrite the first')
+    const backups = backupsIn(dir, 'cordis.patch.yml')
+    assert.equal(backups.length, 2)
+    assert.ok(backups.includes(firstBackup.slice(firstBackup.lastIndexOf('/') + 1)))
+    assert.ok(backups.includes(secondBackup.slice(secondBackup.lastIndexOf('/') + 1)))
+  })
+})
+
+test('setup.mjs prints a disabled-entry warning when already mounted', () => {
+  withTemp((dir) => {
+    const target = join(dir, 'cordis.patch.yml')
+    const original = `\n# my custom setup note\n- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n- insert:\n    - id: dsh-dcp\n      name: ${entry}\n`
+    writeFileSync(target, original)
+    const result = runSetup([target])
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /already mounted in this patch file — nothing to do\./)
+    assert.match(result.stderr, /WARN: .*第 3 行/)
+    assert.match(result.stderr, /config: \{ auto: false \}/)
+    assert.equal(readFileSync(target, 'utf8'), original)
+  })
+})
+
+test('setup.mjs --remove warns about a residual disabled compaction-basic entry', () => {
+  withTemp((dir) => {
+    const target = join(dir, 'cordis.patch.yml')
+    const userEntry = `- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n`
+    writeFileSync(target, userEntry + oldBlock())
+    const removed = runSetup(['--remove', target])
+    assert.equal(removed.status, 0, removed.stderr)
+    assert.match(removed.stderr, /WARN: a compaction-basic entry remains/)
+    assert.match(removed.stderr, /\/compact is unavailable/)
+    assert.match(removed.stderr, /Remove it by hand if it is not meant for dsh-dcp/)
+    assert.equal(readFileSync(target, 'utf8'), userEntry)
+  })
+})
+
+test('setup.mjs --remove warns when a residual compaction-basic entry lacks auto: false', () => {
+  withTemp((dir) => {
+    const target = join(dir, 'cordis.patch.yml')
+    const userEntry = `- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  config:\n    thresholdRatio: 0.9\n`
+    const newBlock = `\n${MARKER}\n- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  config:\n    auto: false\n- insert:\n    - id: dsh-dcp\n      name: ${entry}\n      config:\n        thresholdRatio: 0.7\n        language: zh\n`
+    writeFileSync(target, userEntry + newBlock)
+    const removed = runSetup(['--remove', target])
+    assert.equal(removed.status, 0, removed.stderr)
+    assert.match(removed.stderr, /WARN: a compaction-basic entry remains/)
+    assert.match(removed.stderr, /does not set config: \{ auto: false \}/)
+    assert.match(removed.stderr, /official automatic compaction stays on/)
+    assert.match(removed.stderr, /Remove it by hand if it is not meant for dsh-dcp/)
+    assert.equal(readFileSync(target, 'utf8'), userEntry)
+  })
+})
+
+test('setup.mjs --remove keeps the plain leftover note when the residual entry has auto: false', () => {
+  withTemp((dir) => {
+    const target = join(dir, 'cordis.patch.yml')
+    const userEntry = `- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  config:\n    auto: false\n`
+    const newBlock = `\n${MARKER}\n- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  config:\n    auto: false\n- insert:\n    - id: dsh-dcp\n      name: ${entry}\n`
+    writeFileSync(target, userEntry + newBlock)
+    const removed = runSetup(['--remove', target])
+    assert.equal(removed.status, 0, removed.stderr)
+    assert.match(removed.stderr, /WARN: a compaction-basic entry remains/)
+    assert.match(removed.stderr, /official automatic compaction stays off/)
+    assert.doesNotMatch(removed.stderr, /compaction stays on/)
+    assert.doesNotMatch(removed.stderr, /\/compact is unavailable/)
+    assert.equal(readFileSync(target, 'utf8'), userEntry)
+  })
+})

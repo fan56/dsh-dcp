@@ -99,9 +99,23 @@ const setup = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'setup
 if (setup.status !== 0 || setup.error) fail('setup.mjs mount failed', `${setup.stdout}\n${setup.stderr}`)
 const dumpMounted = dsh(['--profile', 'smoke', '--dump-config'])
 if (dumpMounted.status !== 0 || dumpMounted.error) fail('dsh --dump-config failed on the setup-mounted profile', `${dumpMounted.stdout}\n${dumpMounted.stderr}`)
-const officialAutoOff = /compaction-basic\n(  name: .*\n)?  config:\n    auto: false/
-const officialDisabled = /compaction-basic\n(  name: .*\n)?  disabled: true/
-if (!dumpMounted.stdout.includes(entryId) || !officialAutoOff.test(dumpMounted.stdout) || officialDisabled.test(dumpMounted.stdout)) {
+// Slice one composed entry from the dump (from its `- id:` line up to the
+// next `- id:`/top-level item), so assertions do not depend on key order.
+function dumpEntry(dumpText, id) {
+  const lines = String(dumpText ?? '').split('\n')
+  const start = lines.findIndex((line) => new RegExp(`^\\s*-\\s+id:\\s*(['"]?)${id}\\1\\s*$`).test(line))
+  if (start === -1) return null
+  let end = start + 1
+  while (end < lines.length && !/^\s*-\s+id:/.test(lines[end]) && !/^-\s/.test(lines[end])) end += 1
+  return lines.slice(start, end).join('\n')
+}
+const basicMounted = dumpEntry(dumpMounted.stdout, 'compaction-basic')
+if (
+  !dumpMounted.stdout.includes(entryId)
+  || !basicMounted
+  || !/auto:\s*false\b/.test(basicMounted)
+  || /disabled:\s*true\b/.test(basicMounted)
+) {
   fail('the setup-mounted tree does not carry dsh-dcp with compaction-basic kept and auto: false', dumpMounted.stdout)
 }
 const remove = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'setup.mjs'), '--remove', patchFile], { encoding: 'utf8' })
@@ -111,7 +125,8 @@ if (dumpAfter.status !== 0 || dumpAfter.error) fail('dsh --dump-config failed af
 if (dumpAfter.stdout.includes(entryId)) {
   fail(`the composed tree still contains the "${entryId}" entry after removal`, dumpAfter.stdout)
 }
-if (officialAutoOff.test(dumpAfter.stdout) || officialDisabled.test(dumpAfter.stdout)) {
+const basicAfter = dumpEntry(dumpAfter.stdout, 'compaction-basic')
+if (!basicAfter || /auto:\s*false\b/.test(basicAfter) || /disabled:\s*true\b/.test(basicAfter)) {
   fail('compaction-basic is still configured (auto: false or disabled) after removal — the stock backend did not come back', dumpAfter.stdout)
 }
 if (!dumpAfter.stdout.includes('compaction-basic')) {
@@ -181,6 +196,18 @@ function summarizeScan(scan) {
   }
 }
 
+function findSelfInstance(ctx, fiber) {
+  try {
+    const store = ctx.reflect && ctx.reflect.store
+    if (!store) return undefined
+    for (const key of Object.getOwnPropertySymbols(store)) {
+      const impl = store[key]
+      if (impl && impl.name === 'compaction' && impl.ctx && impl.ctx.fiber === fiber) return impl.value
+    }
+  } catch {}
+  return undefined
+}
+
 export default function apply(ctx, config = {}) {
   function take() {
     const s = {
@@ -222,7 +249,8 @@ export default function apply(ctx, config = {}) {
         s.commandError = String(e && e.message ? e.message : e)
       }
       try {
-        s.scan = summarizeScan(scanCompactionProviders(ctx, ownFibers[0]))
+        const self = findSelfInstance(ctx, ownFibers[0])
+        s.scan = summarizeScan(scanCompactionProviders(ctx, ownFibers[0], self))
       } catch (e) {
         s.scan = { error: 'scan threw: ' + String(e && e.message ? e.message : e) }
       }
@@ -377,10 +405,14 @@ function assertCoexistence(last, bootOutput) {
   if (!activeOfficial || activeOfficial.auto !== false) {
     offenders.push(`official engine auto compaction is not off: auto=${JSON.stringify(activeOfficial ? activeOfficial.auto : null)}`)
   }
+  const others = Array.isArray(scan.others) ? scan.others : []
+  if (others.length !== 0) {
+    offenders.push(`expected 0 other compaction providers in the scan, got ${others.length}: ${JSON.stringify(others)}`)
+  }
   if (offenders.length > 0) {
     fail('coexistence with the official compaction engine failed: ' + offenders.join('; ') + ' | scan: ' + JSON.stringify(scan), observerTail(bootOutput))
   }
-  console.log('smoke-boot: coexistence OK — official engine fiber ACTIVE with auto=false, root scope held by official, dsh-dcp in isolated scope (mine.length=1, sameScopeAsRoot=false), scan.error=null')
+  console.log('smoke-boot: coexistence OK — official engine fiber ACTIVE with auto=false, root scope held by official, dsh-dcp in isolated scope (mine.length=1, sameScopeAsRoot=false), others.length=0, scan.error=null')
 }
 
 // Phase B — mount proof: the composed tree must carry the dsh-dcp entry and the
