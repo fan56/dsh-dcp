@@ -22,7 +22,7 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 ```
 
 - **Bundle 方式**（`dsh plugin add @aiwayds/dsh-dcp` 或列在 profile 的 `bundles`）自动应用包内 `cordis.patch.yml`：官方 `compaction-basic` 保留加载并设 `config: { auto: false }`（只关自动压缩），另插一段 `id: dsh-dcp` 在隔离的 `compaction` 作用域挂载 dsh-dcp。
-- **setup 脚本方式**（`npx dsh-dcp-setup`）向 patch 文件追加同样的挂载块（官方 auto-off 条目 + `thresholdRatio: 0.7`、`language: zh`，见 `lib/setup.js` 的 `mountBlock()`），修改前带日期备份、幂等、只追加；旧版 setup 块中的 `disabled: true` 会在重跑时原地迁移，官方条目已带 `config:` 时把 `auto: false` 并入其中；行内 `config`、空 `config:` 或已有 `auto` 的块不写盘，只给出手改说明（见「升级与迁移」）。
+- **setup 脚本方式**（`npx dsh-dcp-setup`）向 patch 文件追加同样的挂载块（官方 auto-off 条目 + `thresholdRatio: 0.7`、`language: zh`，见 `lib/setup.js` 的 `mountBlock()`），修改前带日期备份、幂等、只追加；旧版 setup 块中的 `disabled: true` 会在升级后首次启动时自动原地迁移（重跑同一个 setup 命令也可），官方条目已带 `config:` 时把 `auto: false` 并入其中；行内 `config`、空 `config:` 或已有 `auto` 的块不写盘，只给出手改说明（见「升级与迁移」）。
 - **默认值口径**：`thresholdRatio: 0.7` 与 `language: zh` 是**挂载块写入的值**，不是包解析默认——不写 `config:` 时，`language` 的包默认是 `en`（`lib/config.js` 的 `DEFAULTS`），`thresholdRatio` 走上游 `compaction-basic` 默认（0.8）。手工挂载想要中文摘要必须写 `language: zh`。
 - 配置里出现未知键会直接报错（`DcpConfig: unknown key "..."`），拼写错误不会被默认值掩盖。
 
@@ -164,9 +164,9 @@ ctx.inject(['dshDcp'], (ctx) => {
 })
 ```
 
-- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；`setMode` 先改内存再写配置，返回 `persisted` / `reason` / `revision`；同一引擎上的调用串行化（后调用生效）、不重挂载引擎；`setMode` 只接受小写 `'auto'` / `'manual'`，`options` 不合法抛 `invalid-options`；保存途中引擎被卸载时，写入成功照常返回结果（含 `revision`）且不发事件，写入失败按原有失败规则处理（不回滚），只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`（不要吞错）。
-- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason? })`，`reason` 只在未持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
-- 已知限制：条目只挂在 home patch 或命令行 overlay 时，宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`；要持久化请用 bundle 安装或 `npx dsh-dcp-setup --profile <名字>`。
+- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；`setMode` 先改内存再写配置，返回 `persisted` / `reason` / `storage` / `revision`；同一引擎上的调用串行化（后调用生效）、不重挂载引擎；`setMode` 只接受小写 `'auto'` / `'manual'`，`options` 不合法抛 `invalid-options`；保存途中引擎被卸载时，写入成功照常返回结果（含 `storage` 与 `revision`）且不发事件，写入失败按原有失败规则处理（不回滚），只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`（不要吞错）。
+- 保存成功时结果里的 `storage` 为 `'settings'`（宿主 `settings` 写入，带 `revision`）或 `'file'`（宿主不可用或拒绝写入时改写补丁文件里自己条目的 `mode:` 行，无 `revision`，写前留滚动备份 `cordis.patch.yml.bak.dsh-dcp`；`npx dsh-dcp-setup` 写入的条目是绝对路径，宿主会拒绝，所以 setup 方式安装无论 home 还是 `--profile` 都走文件兜底）。条目 `config` 是流式写法、条目重复或找不到条目时返回 `persisted: false, reason: 'not-writable'`，不动文件。
+- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason?, storage? })`，`reason` 只在未持久化时出现，`storage` 只在已持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
 - 完整契约、选项、错误码、示例与限制说明：[mode-interface.md](mode-interface.md)。
 
 ## 开发
@@ -203,15 +203,16 @@ Node 版本要求：`^24.22.3 || >=26.13.1`（`package.json` 的 `engines`）。
 启动日志里可能出现以下告警，各给一条可照做的步骤：
 
 - **官方引擎的自动压缩还开着**（两个引擎都会自动压缩）→ 在 `compaction-basic` 条目上加 `config: { auto: false }`，只保留它的手动 `/compact`。
-- **根作用域没有任何压缩引擎，`/compact` 不可用** → 重跑一次 `npx dsh-dcp-setup`（或重新启用官方引擎），让根作用域重新有引擎。
+- **根作用域没有任何压缩引擎，`/compact` 不可用**（只在手写块或自动迁移失败时出现；旧版 setup 块会在升级后首次启动时自动迁移）→ 手动把该 `compaction-basic` 条目改成 `config: { auto: false }`（删掉 `disabled: true`），或删掉手写行后重跑一次 `npx dsh-dcp-setup`。
 - **检测到替换式挂载（引擎兜底，仅当该条目已物化进树）** → 按告警里的步骤把 `compaction-basic` 条目的 `name` 改回 `'@deepseek-ai/dsh-compaction-basic'` 并加 `config: { auto: false }`，再另加一段 `- insert:` 挂载 `id: dsh-dcp` / `name: '@aiwayds/dsh-dcp'`，重启 dsh。注意当前宿主在补丁层就会跳过这种行（日志 `patch: name mismatch for "compaction-basic" ... skipping`），此时 dsh-dcp 不会加载、`/dcp` 不存在，也不会见到这条引擎告警——按上面手改即可。
 - **让位暂停** → 日志 `dsh-dcp: automatic compaction paused — another compaction engine is active (...); /dcp compact still works` 表示有别的非官方压缩引擎在跑，dsh-dcp 暂停自动压缩；恢复时记 `dsh-dcp: automatic compaction resumed`。
 
 ## 升级与迁移
 
-从 0.17.x 及更早版本升级：
+从 0.17.x 及更早版本升级，**不需要做任何操作**：
 
-- **bundle 方式**：升级包即拿到新补丁，无需操作。
-- **`npx dsh-dcp-setup` 独立挂载**：重跑一次同一条 setup 命令，它会把 setup 写入的 `compaction-basic` 条目的 `disabled: true` 原地迁移成 `config: { auto: false }`；官方条目已带块形式 `config:` 时把 `auto: false` 并入其中（作为第一个子键，用户原有的键保留；迁移写入用同目录临时文件再 rename 原子替换）。行内 `config: { ... }`、空 `config:` 或已有 `auto` 的块不写盘，只输出手改说明（删除 `disabled: true` 并在 `config` 下加 `auto: false`，或把已有的 `auto` 设为 `false`）。迁移前做带日期的备份（精确到秒，同名追加 `-1`、`-2`…），文件其余内容不动，可重复执行。**没重跑之前**：官方引擎仍被禁用，而 dsh-dcp 已进隔离区，所以 `/compact` 不可用（启动时有一条告警说明怎么做）；dsh-dcp 的自动压缩和 `/dcp compact` 都正常。
-- **用户手写的 `disabled: true`**（不带 setup 标记）不会被自动改：setup 只自动迁移它自己写入的块；如果 dsh-dcp 已挂载但仍有 `compaction-basic` 条目处于禁用状态，setup 会输出 WARN 指明该条目所在行号、`/compact` 不可用，以及手改方法（把 `disabled: true` 换成 `config: { auto: false }`，然后重启 dsh）。（patch 文件已有 `compaction-basic` 条目时 setup 也会按该条目是否禁用输出对应 WARN。）
+- **首次启动自动迁移**：如果 `/compact` 不可用是旧版 `npx dsh-dcp-setup` 写入的安装块造成的（带 setup 标记的块里官方 `compaction-basic` 是 `disabled: true`），升级后第一次启动时 dsh-dcp 按升级前的布局工作（注册在根作用域，`/compact` 仍可用），同时在后台把 setup 写入的 `compaction-basic` 条目的 `disabled: true` 原地迁移成 `config: { auto: false }`，并打一行 info 说明迁移了哪个文件；下次启动自动进入并存布局。官方条目已带块形式 `config:` 时把 `auto: false` 并入其中（作为第一个子键，用户原有的键保留）；行内 `config: { ... }`、空 `config:` 或已有 `auto` 的块不自动改（启动告警仍给出手动步骤：删除 `disabled: true` 并在 `config` 下加 `auto: false`，或把已有的 `auto` 设为 `false`）。迁移前做带日期的备份（精确到秒，同名追加 `-1`、`-2`…），只改 setup 自己写入的那一块，文件其余内容不动，写入用同目录临时文件再 rename 原子替换。
+- **只检查两个文件**：当前 profile 的 `cordis.patch.yml` 与 home patch（`$DSH_HOME/cordis.patch.yml`）；两处都有老块就都迁移，其它 profile 的 patch 不碰。根作用域已被别的压缩引擎占用时保持隔离，但文件照样迁移；一个文件迁移失败（文件只读等）不影响另一个文件，失败的那个给出告警和手动步骤，插件照常工作。
+- **重跑 `npx dsh-dcp-setup` 仍然可用**（命令行为不变：幂等、带日期备份、只追加），但不再是升级必需的步骤。
+- **用户手写的 `disabled: true`**（不带 setup 标记）不会被自动改：启动仍有一条告警，指明 `/compact` 不可用以及手改方法（把该条目改成 `config: { auto: false }`，删掉 `disabled: true`；或删掉手写行后重跑 `npx dsh-dcp-setup`）。迁移失败时也是告警加同样的手动步骤。
 - **替换式挂载**在当前宿主上不会被补丁层接受：补丁条目 `id: compaction-basic` 但 `name` 指向 dsh-dcp 时，当前宿主（已验证 0.3.0-rc.1；rc.4 未验证）会跳过该行并打日志 `patch: name mismatch for "compaction-basic" (expected "@deepseek-ai/dsh-compaction-basic", got "..."), skipping`——官方引擎保持启用、dsh-dcp 没有加载、`/dcp` 不存在。按手改步骤改回官方 `name` + `config: { auto: false }` 另加 `- insert:` 挂载 `id: dsh-dcp` / `name: '@aiwayds/dsh-dcp'` 后重启。已物化的替换式条目由引擎兜底（根作用域注册 + 迁移告警），不是受支持的安装方式。

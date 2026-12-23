@@ -85,7 +85,7 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 
 两种方式写入的补丁一致：官方 `compaction-basic` 保留加载并设 `config: { auto: false }`（只关自动压缩，`/compact` 仍归官方 LLM 摘要），另起一段 `id: dsh-dcp` 在隔离的 `compaction` 作用域挂载 dsh-dcp，不占用根上的服务名。
 
-**升级说明**：从 0.17.x 及更早版本升级，bundle 方式升级包即拿到新补丁，无需操作；用 `npx dsh-dcp-setup` 独立挂载的，**重跑一次同一条 setup 命令**即可原地迁移（带日期备份，文件其余内容不动；官方条目已带 `config:` 时把 `auto: false` 并入其中；可重复执行）。没重跑之前：官方引擎仍被禁用，而 dsh-dcp 已进隔离区，所以 `/compact` 不可用（启动时有一条告警说明怎么做）；dsh-dcp 的自动压缩和 `/dcp compact` 都正常。用户手写的 `disabled: true`（不带 setup 标记）不会被自动改：setup 会明确提示该条目仍处于禁用状态、`/compact` 不可用，以及手改方法（把 `disabled: true` 换成 `config: { auto: false }`），但只自动迁移它自己写入的块。
+**升级说明**：从 0.17.x 及更早版本升级，**不需要做任何操作**。升级后第一次启动时，如果 `/compact` 不可用是旧版 `npx dsh-dcp-setup` 写入的安装块造成的（带 setup 标记的块里官方 `compaction-basic` 是 `disabled: true`），dsh-dcp 本次启动按升级前的布局工作（注册在根作用域，`/compact` 仍可用），同时在后台把该安装块原地迁移成 `config: { auto: false }`（先做带日期的备份，只改 setup 自己写的那一块，原子写入），并打一行 info 说明迁移了哪个文件；下次启动自动进入并存布局。只检查当前 profile 的 `cordis.patch.yml` 与 home patch（`$DSH_HOME/cordis.patch.yml`），两处都有老块就都迁移；根作用域已被别的压缩引擎占用时保持隔离，但文件照样迁移。手写的 `disabled: true`（没有 setup 标记）不会迁移，启动仍有一条告警说明手动步骤（把该条目改成 `config: { auto: false }`）；迁移失败（文件只读等）也是告警加手动步骤，插件照常工作。重跑 `npx dsh-dcp-setup` 仍然可用，但不再是必需的。
 
 ## 与其他压缩引擎并存
 
@@ -111,7 +111,7 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 - **`manual`**：四类自动触发全部关闭，只保留手动 `/dcp compact`（`/dcp prune`、`/dcp set` 照常）；`/compact` 不受影响（它归官方引擎）。进入 `manual`（含启动时配置已是 `manual`）日志打一行 `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`；之后切回 `auto` 打一行 `automatic compaction resumed`。让位状态 `coexist.pauseReason` 在 `manual` 与别的引擎同时成立时报 `manual`（manual 优先）。
 - **会话内切换**：`/dcp set mode manual` / `/dcp set mode auto`（也接受 `/dcp set mode 手动`、`/dcp set mode 自动`，不区分大小写），只改本次运行，不改配置，且这个本次运行值**活过别的配置键的保存**（其它 `/dcp set` 键会被之后的配置保存重置，是既有行为）；`/dcp status` 的配置行含 `mode=<当前值>`，在 `manual` 时显示 `自动压缩：关（mode: manual；/dcp compact 仍可用）`（英文 `auto: off (mode: manual; /dcp compact still works)`）。`setMode()` 只接受小写 `'auto'` / `'manual'`。
 - 与继承自基类的 `auto: false` 效果相近，区别是 `mode` 为 `volatile`：面板保存或 `setMode` 即可热切换，不重挂载引擎。
-- **持久化限制**：dsh-dcp 只挂在 home patch（`npx dsh-dcp-setup` 不带参数的默认目标）或命令行 overlay 时，宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`，只改本次运行（作为活过别的键保存的覆盖值）；要持久化请用 bundle 安装或 `npx dsh-dcp-setup --profile <名字>`。详见 [docs/mode-interface.md](docs/mode-interface.md)。
+- **`setMode` 的持久化**：默认走宿主 `settings` 路径（bundle 方式安装），成功后结果和事件里带 `storage: 'settings'` 与 `revision`。宿主的 `settings.mutate` 不可用或拒绝写入（非并发冲突）时，dsh-dcp 直接在我们条目所在补丁文件的 `config:` 下新增或替换 `mode:` 行（写之前留一个滚动备份 `cordis.patch.yml.bak.dsh-dcp`，每次覆盖），结果和事件里带 `storage: 'file'`，没有 `revision`；本次运行立即生效，下次启动由文件生效。`npx dsh-dcp-setup` 写入的条目是绝对路径，宿主会拒绝写配置，所以 setup 方式安装（无论 home 还是 `--profile`）都走这条文件兜底。条目 `config` 是流式写法、条目重复或找不到条目时写不了，返回 `persisted: false, reason: 'not-writable'`（`persist: 'required'` 抛错），不动文件。详见 [docs/mode-interface.md](docs/mode-interface.md)。
 
 ## 给插件作者：`dshDcp` 服务
 
@@ -123,12 +123,12 @@ dsh-dcp 在入口 ctx 暴露切换接口，其它插件可读取并切换 `mode`
 ctx.inject(['dshDcp'], (ctx) => {
   const dsh = ctx.dshDcp
   const mode = dsh.getMode() // 'auto' | 'manual'
-  // await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+  // await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision?, storage? }
 })
 ```
 
-- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；同一引擎上的 `setMode` 调用串行化（后调用生效）、不重挂载引擎，选项/模式不合法抛 `invalid-options` / `invalid-mode`，只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`（不要吞错；保存途中卸载且写入成功时照常返回结果，含 `revision`，不发事件）；切换后按返回的 `persisted` 记录结果，退出时用 `ctx.effect` 恢复。
-- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason? })`，`reason` 只在未持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
+- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；同一引擎上的 `setMode` 调用串行化（后调用生效）、不重挂载引擎，选项/模式不合法抛 `invalid-options` / `invalid-mode`，只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`（不要吞错；保存途中卸载且写入成功时照常返回结果，含 `storage` 与 `revision`，不发事件）；切换后按返回的 `persisted` / `storage` 记录结果，退出时用 `ctx.effect` 恢复。
+- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason?, storage? })`，`reason` 只在未持久化时出现，`storage` 只在已持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
 - 完整契约、选项、错误码、示例与已知限制：[docs/mode-interface.md](docs/mode-interface.md)。
 
 ## 开启

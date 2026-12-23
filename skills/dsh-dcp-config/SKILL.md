@@ -59,7 +59,7 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 | `modelSwitchMinTokens` | 32768 | 模型切换提醒/自动压缩的上下文下限（宿主 tokenMeter 实测）：不足则忽略该次切换；`0` 关闭此门 |
 | `mode` | `auto` | 自动压缩总闸门，`volatile` 可热切换：`manual` 关闭四类自动触发（压力/溢出/轮数/模型切换），只保留手动 `/dcp compact`；`/compact` 不受影响。`/dcp set mode manual\|auto`（也接受 `手动`/`自动`，不区分大小写）只改本次运行，且这个本次运行值活过别的键的保存；持久化写 `config: { mode: manual }` 或用 Web/Desktop 面板 |
 
-- 别的插件想切换 `mode` 时用 `dshDcp` 服务（在加载函数里不要同步 `ctx.get('dshDcp')` 一次后长期持有，用 `ctx.inject(['dshDcp'], …)` 或使用时延迟取 → `getMode()` / `setMode(mode, { expectedRevision?, persist? })`，同一引擎串行化、不重挂载引擎，错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`，事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason? })`），类型导出 `@aiwayds/dsh-dcp/mode`，见 `docs/mode-interface.md`）；条目只挂在 home patch 或命令行 overlay 时宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`，持久化请用 bundle 或 `npx dsh-dcp-setup --profile <名字>`。
+- 别的插件想切换 `mode` 时用 `dshDcp` 服务（在加载函数里不要同步 `ctx.get('dshDcp')` 一次后长期持有，用 `ctx.inject(['dshDcp'], …)` 或使用时延迟取 → `getMode()` / `setMode(mode, { expectedRevision?, persist? })`，同一引擎串行化、不重挂载引擎，错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`，事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason?, storage? })`），类型导出 `@aiwayds/dsh-dcp/mode`，见 `docs/mode-interface.md`）。保存结果与事件带 `storage`：`'settings'`（宿主写入，带 `revision`）或 `'file'`（宿主不可用或拒绝写入时，改写补丁文件里自己条目 `config:` 下的 `mode:` 行兜底，无 `revision`，写前留滚动备份 `cordis.patch.yml.bak.dsh-dcp`；本次运行立即生效，下次启动由文件生效）。`npx dsh-dcp-setup` 写入的条目是绝对路径、宿主会拒绝写配置，所以 setup 方式安装（无论 home 还是 `--profile`）都走文件兜底，bundle 安装走宿主路径；条目 `config` 是流式写法、条目重复或找不到条目时写不了，返回 `persisted: false, reason: 'not-writable'`，不动文件。
 
 转发上游 compaction-basic 的策略键：`thresholdRatio`（上游默认 0.8；**本插件 bundle 挂载默认 0.7**，中文场景建议 0.7）、`retainRatio`、`retainTokens`、`maxTokens`、`summarizationProvider`、`summarizationModel`、`compactionRetries`、`maxOverflowRetries`、`modelPolicies`、`auto`。
 
@@ -116,8 +116,10 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
   若想让 dsh-dcp 接管自动压缩，建议让用户把对方引擎的 `config.auto` 设为 `false`。
 - 启动告警「官方引擎自动压缩还开着」：两个引擎都会自动压缩——在 `compaction-basic`
   条目加 `config: { auto: false }`（只留它的手动 `/compact`）。
-- 启动告警「根作用域没有压缩引擎、`/compact` 不可用」：重跑 `npx dsh-dcp-setup`
-  或重新启用官方引擎。
+- 启动告警「根作用域没有压缩引擎、`/compact` 不可用」：现在只在手写块或自动迁移失败时出现
+  （旧版 `dsh-dcp-setup` 块会在升级后首次启动时自动迁移，无需操作）；处置是手动把该
+  `compaction-basic` 条目改成 `config: { auto: false }`（删掉 `disabled: true`），或删掉手写行后
+  重跑 `npx dsh-dcp-setup`。
 - 启动告警「replacement mount detected」（替换式挂载）：当前宿主在补丁层会直接跳过
   `id: compaction-basic` 但 `name` 指向 dsh-dcp 的行（日志 `patch: name mismatch for
   "compaction-basic" ... skipping`；已验证 0.3.0-rc.1，rc.4 未验证），表现为 dsh-dcp
