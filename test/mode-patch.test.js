@@ -1,33 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { rewritePatchMode } from '../lib/mode-patch.js'
-
-const require = createRequire(import.meta.url)
-
-/** Load the host closure's YAML parser (duplicate keys are an error). */
-function loadHostYaml() {
-  let closureRequire
-  try {
-    const entry = require.resolve('@deepseek-ai/dsh-compaction-basic')
-    closureRequire = createRequire(entry)
-  } catch {
-    closureRequire = require
-  }
-  for (const id of ['yaml', 'js-yaml']) {
-    try {
-      return closureRequire(id)
-    } catch { /* try next */ }
-  }
-  throw new Error('no YAML parser reachable from @deepseek-ai/dsh-compaction-basic')
-}
+import { loadHostYaml, parseYamlStrict } from './helpers/host-yaml.mjs'
 
 const hostYaml = loadHostYaml()
+const NO_HOST_YAML = 'dsh closure not linked; runs in CI'
 
-function parseYamlStrict(text) {
-  if (typeof hostYaml.parse === 'function') return hostYaml.parse(text, { uniqueKeys: true })
-  if (typeof hostYaml.load === 'function') return hostYaml.load(text)
-  throw new Error('unsupported YAML parser shape')
+function skipYamlWhenMissing(t) {
+  if (!hostYaml) t.skip(NO_HOST_YAML)
 }
 
 function findEntry(doc, id = 'dsh-dcp') {
@@ -47,11 +27,12 @@ function findEntry(doc, id = 'dsh-dcp') {
  * our entry's `config.mode` becoming `expectedMode` (or nothing for null).
  */
 function assertOnlyModeChanged(beforeText, afterText, expectedMode, id = 'dsh-dcp') {
+  if (!hostYaml) return
   // The host YAML parser rejects a leading BOM; strip it for the semantic
   // comparison (the byte-level BOM preservation is asserted separately).
   const strip = (text) => text.replace(/^\uFEFF/, '')
-  const beforeDoc = parseYamlStrict(strip(beforeText))
-  const afterDoc = parseYamlStrict(strip(afterText))
+  const beforeDoc = parseYamlStrict(hostYaml, strip(beforeText))
+  const afterDoc = parseYamlStrict(hostYaml, strip(afterText))
   const expectedDoc = structuredClone(beforeDoc)
   const expectedMatches = findEntry(expectedDoc, id)
   assert.equal(expectedMatches.length, 1, 'fixture has one entry')
@@ -65,18 +46,19 @@ function assertOnlyModeChanged(beforeText, afterText, expectedMode, id = 'dsh-dc
 }
 
 /** @param {string} text @param {string} expectedText @param {any} options @param {{ id?: string }} [param] */
-function assertUpdate(text, expectedText, options, param = {}) {
+function assertUpdate(t, text, expectedText, options, param = {}) {
   const { id } = param
   const plan = rewritePatchMode(text, { mode: 'manual', ...options })
   assert.equal(plan.action, 'update')
   assert.equal(plan.text, expectedText)
   const mode = (options && options.mode) || 'manual'
   assertOnlyModeChanged(text, plan.text, mode, id)
+  skipYamlWhenMissing(t)
 }
 
 const NAME = "'@aiwayds/dsh-dcp'"
 
-test('mode-patch: adds config and mode under an entry without config, preserving surrounding bytes', () => {
+test('mode-patch: adds config and mode under an entry without config, preserving surrounding bytes', (t) => {
   const before = `# user header
 - id: compaction-basic
   name: '@deepseek-ai/dsh-compaction-basic'
@@ -99,10 +81,10 @@ test('mode-patch: adds config and mode under an entry without config, preserving
         mode: manual
 # user tail
 `
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
 })
 
-test('mode-patch: adds mode to an existing config block with other keys', () => {
+test('mode-patch: adds mode to an existing config block with other keys', (t) => {
   const before = `- insert:
     - id: dsh-dcp
       name: '@aiwayds/dsh-dcp'
@@ -118,10 +100,10 @@ test('mode-patch: adds mode to an existing config block with other keys', () => 
         language: zh
         mode: manual
 `
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
 })
 
-test('mode-patch: replaces an existing mode value and keeps its trailing comment', () => {
+test('mode-patch: replaces an existing mode value and keeps its trailing comment', (t) => {
   const before = `- insert:
     - id: dsh-dcp
       config:
@@ -136,10 +118,10 @@ test('mode-patch: replaces an existing mode value and keeps its trailing comment
         mode: manual   # keep me
         language: zh
 `
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
 })
 
-test('mode-patch: preserves single and double quoted keys/values', () => {
+test('mode-patch: preserves single and double quoted keys/values', (t) => {
   const before = `- insert:
     - 'id': "dsh-dcp"   # quoted id
       "name": '@aiwayds/dsh-dcp'
@@ -154,10 +136,10 @@ test('mode-patch: preserves single and double quoted keys/values', () => {
         "mode": 'manual'  # quoted value
         'language': zh
 `
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
 })
 
-test('mode-patch: trailing comments on id/config lines and odd spacing are preserved', () => {
+test('mode-patch: trailing comments on id/config lines and odd spacing are preserved', (t) => {
   const before = `- insert:   # entries
     - id: dsh-dcp   # ours
       config:   # settings
@@ -169,19 +151,19 @@ test('mode-patch: trailing comments on id/config lines and odd spacing are prese
         thresholdRatio: 0.7   # ratio
         mode: manual
 `
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
 })
 
-test('mode-patch: preserves CRLF line endings', () => {
+test('mode-patch: preserves CRLF line endings', (t) => {
   const before = '- insert:\r\n    - id: dsh-dcp\r\n      config:\r\n        thresholdRatio: 0.7\r\n'
   const after = '- insert:\r\n    - id: dsh-dcp\r\n      config:\r\n        thresholdRatio: 0.7\r\n        mode: manual\r\n'
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
   const existing = '- insert:\r\n    - id: dsh-dcp\r\n      config:\r\n        mode: auto\r\n'
   const existingAfter = '- insert:\r\n    - id: dsh-dcp\r\n      config:\r\n        mode: manual\r\n'
-  assertUpdate(existing, existingAfter, {})
+  assertUpdate(t, existing, existingAfter, {})
 })
 
-test('mode-patch: handles 4-space nested indentation and uniformly indented files', () => {
+test('mode-patch: handles 4-space nested indentation and uniformly indented files', (t) => {
   const before = `- insert:
       - id: dsh-dcp
         name: '@aiwayds/dsh-dcp'
@@ -195,7 +177,7 @@ test('mode-patch: handles 4-space nested indentation and uniformly indented file
             thresholdRatio: 0.7
             mode: manual
 `
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
 
   const indentedBefore = `  - insert:
       - id: dsh-dcp
@@ -207,10 +189,10 @@ test('mode-patch: handles 4-space nested indentation and uniformly indented file
         config:
           mode: manual
 `
-  assertUpdate(indentedBefore, indentedAfter, {})
+  assertUpdate(t, indentedBefore, indentedAfter, {})
 })
 
-test('mode-patch: content before and after the insert block is preserved', () => {
+test('mode-patch: content before and after the insert block is preserved', (t) => {
   const before = `# top comment
 - id: other
   name: '@deepseek-ai/other'
@@ -227,10 +209,10 @@ test('mode-patch: content before and after the insert block is preserved', () =>
   name: trailing
 `
   const after = before.replace('        thresholdRatio: 0.7\n', '        thresholdRatio: 0.7\n        mode: manual\n')
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
 })
 
-test('mode-patch: a hand-written insert block without the setup marker is writable', () => {
+test('mode-patch: a hand-written insert block without the setup marker is writable', (t) => {
   const before = `- insert:
     - id: dsh-dcp
       name: '@aiwayds/dsh-dcp'
@@ -241,10 +223,10 @@ test('mode-patch: a hand-written insert block without the setup marker is writab
       config:
         mode: auto
 `
-  assertUpdate(before, after, { mode: 'auto' })
+  assertUpdate(t, before, after, { mode: 'auto' })
 })
 
-test('mode-patch: preserves nested other config values (lists) and adds mode after them', () => {
+test('mode-patch: preserves nested other config values (lists) and adds mode after them', (t) => {
   const before = `- insert:
     - id: dsh-dcp
       config:
@@ -262,7 +244,7 @@ test('mode-patch: preserves nested other config values (lists) and adds mode aft
         language: zh
         mode: manual
 `
-  assertUpdate(before, after, {})
+  assertUpdate(t, before, after, {})
 })
 
 test('mode-patch: already at target returns unchanged with exact text (quoted or plain)', () => {
@@ -332,14 +314,15 @@ test('mode-patch: mode key with nested content is unwritable', () => {
   assert.equal(rewritePatchMode(before, { mode: 'manual' }).action, 'unwritable')
 })
 
-test('mode-patch: entry without an inline id on the dash line (dash alone) is handled', () => {
+test('mode-patch: entry without an inline id on the dash line (dash alone) is handled', (t) => {
   const before = `- insert:\n    -\n      id: dsh-dcp\n      name: x\n`
   const plan = rewritePatchMode(before, { mode: 'manual' })
   assert.equal(plan.action, 'update')
   assertOnlyModeChanged(before, plan.text, 'manual')
+  skipYamlWhenMissing(t)
 })
 
-test('mode-patch: extra whitespace after the dash and quoted insert keys are recognised', () => {
+test('mode-patch: extra whitespace after the dash and quoted insert keys are recognised', (t) => {
   const spaced = rewritePatchMode(
     `-   insert:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n`,
     { mode: 'manual' },
@@ -356,6 +339,7 @@ test('mode-patch: extra whitespace after the dash and quoted insert keys are rec
     assert.equal(plan.text, after, key)
     assertOnlyModeChanged(before, plan.text, 'manual')
   }
+  skipYamlWhenMissing(t)
 })
 
 test('mode-patch: mode:auto without whitespace after the colon is unwritable', () => {
@@ -369,7 +353,7 @@ test('mode-patch: mode:auto without whitespace after the colon is unwritable', (
   }
 })
 
-test('mode-patch: a leading BOM does not hide the first insert block', () => {
+test('mode-patch: a leading BOM does not hide the first insert block', (t) => {
   const before = `\uFEFF- insert:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n`
   const after = `\uFEFF- insert:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n        mode: manual\n`
   const plan = rewritePatchMode(before, { mode: 'manual' })
@@ -377,6 +361,7 @@ test('mode-patch: a leading BOM does not hide the first insert block', () => {
   assert.equal(plan.text, after)
   assert.equal(plan.text.charCodeAt(0), 0xFEFF, 'BOM is preserved')
   assertOnlyModeChanged(before, plan.text, 'manual')
+  skipYamlWhenMissing(t)
 })
 
 test('mode-patch: a flow-style insert list is unwritable', () => {
