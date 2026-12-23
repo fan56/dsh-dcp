@@ -27,6 +27,11 @@ function fakeSession(id) {
   }
 }
 
+function symbolState(engine, description) {
+  const key = Object.getOwnPropertySymbols(engine).find((symbol) => symbol.description === description)
+  return key ? engine[key] : undefined
+}
+
 function unloadDisposer(ctx) {
   const effect = listEffects(ctx).find((entry) => entry.label === 'dsh-dcp unload flush')
   assert.ok(effect, 'unload effect registered')
@@ -155,6 +160,9 @@ test('without in-flight work unload resolves immediately and flushes only failed
       /boom/,
     )
   })
+  const touched = symbolState(engine, 'dsh-dcp.touched')
+  assert.equal(touched.size, 1, 'only the failed session stays touched')
+  for (const ref of touched) assert.ok(ref instanceof WeakRef, 'touched sessions are held as WeakRefs')
   const begin = Date.now()
   await unloadDisposer(ctx)()
   assert.ok(Date.now() - begin < 500, 'no in-flight work means no wait')
@@ -257,6 +265,48 @@ test('unload-aborted round and model-switch triggers do not warn about compactio
     })
     assert.equal(warnings.some((text) => text.includes('compaction failed')), false)
   }
+})
+
+test('a synchronously throwing base transaction releases in-flight state and trigger labels', async () => {
+  const session = fakeSession('u9')
+  const ctx = createMockCtx({ logger: { info: () => {}, warn: () => {} } })
+  const engine = new DcpEngine(ctx, { notice: false })
+  const triggerLabels = symbolState(engine, 'dsh-dcp.triggerLabels')
+  const inFlight = symbolState(engine, 'dsh-dcp.inFlight')
+  triggerLabels.set(session, 'round')
+  const controller = new AbortController()
+  controller.abort(new Error('caller aborted'))
+  await assert.rejects(engine.compactNow({ session, options: {} }, controller.signal))
+  assert.equal(inFlight.size, 0, 'no transaction leaked into kInFlight')
+  assert.equal(triggerLabels.has(session), false, 'trigger label cleaned up')
+})
+
+test('a synchronously throwing base compactRegion releases in-flight state', async () => {
+  const session = fakeSession('u9-region')
+  const ctx = createMockCtx({ logger: { info: () => {}, warn: () => {} } })
+  const engine = new DcpEngine(ctx, { notice: false })
+  const inFlight = symbolState(engine, 'dsh-dcp.inFlight')
+  await withStubbedSuper('compactRegion', () => {
+    throw new Error('sync region boom')
+  }, async () => {
+    await assert.rejects(engine.compactRegion(1, 2, { session, options: {} }, new AbortController().signal), /sync region boom/)
+  })
+  assert.equal(inFlight.size, 0)
+})
+
+test('unload skips dead WeakRefs in the touched set', async () => {
+  const live = fakeSession('u10-live')
+  const flushed = []
+  const sessions = { flush: async (target) => { flushed.push(target) } }
+  const ctx = createMockCtx({ sessions, logger: { info: () => {}, warn: () => {} } })
+  const engine = new DcpEngine(ctx, { notice: false })
+  await withStubbedSuper('compactNow', async () => { throw new Error('fail') }, async () => {
+    await assert.rejects(engine.compactNow({ session: live, options: {} }, new AbortController().signal))
+  })
+  const touched = symbolState(engine, 'dsh-dcp.touched')
+  touched.add({ deref: () => undefined })
+  await unloadDisposer(ctx)()
+  assert.deepEqual(flushed, [live])
 })
 
 test('unload cleanup does not throw when ctx has no sessions service', async () => {

@@ -22,21 +22,11 @@ function engineCtx(options = {}) {
 }
 
 function officialEntry({ disabled = false, state = 2 } = {}) {
-  return {
-    id: 'compaction-basic',
-    options: { id: 'compaction-basic', name: OFFICIAL_PACKAGE },
-    disabled,
-    ctx: { fiber: { state } },
-  }
+  return { id: 'compaction-basic', name: OFFICIAL_PACKAGE, state, disabled }
 }
 
 function commandEntry({ disabled = false, state = 2 } = {}) {
-  return {
-    id: 'command-compact',
-    options: { id: 'command-compact', name: COMMAND_COMPACT_PACKAGE },
-    disabled,
-    ctx: { fiber: { state } },
-  }
+  return { id: 'command-compact', name: COMMAND_COMPACT_PACKAGE, state, disabled }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -116,6 +106,7 @@ test('startup: official engine auto on warns, and another running engine suppres
   assert.equal(ctx.__warnings.length, 1)
   assert.match(ctx.__warnings[0], /both engines compact automatically/)
   assert.match(ctx.__warnings[0], /config: \{ auto: false \}/)
+  assert.match(ctx.__warnings[0], /web\/desktop presets mount their own compaction-basic/)
 
   const ctx2 = engineCtx({ entries: [officialEntry(), commandEntry()] })
   registerOtherEngine(ctx2, {
@@ -215,7 +206,11 @@ test('startup: a replacement mount never emits the official-auto warning', async
   shrink(engine, { quietMs: 5, maxWaitMs: 1000 })
   emitStatus(ctx)
   await sleep(25)
-  assert.deepEqual(ctx.__warnings, [])
+  assert.equal(
+    ctx.__warnings.some((line) => line.includes('both engines compact automatically')),
+    false,
+    'replacement mount never emits the official-auto warning',
+  )
 })
 
 test('startup: no evaluation before quietMs, and a continuous event storm still evaluates at maxWaitMs', async (t) => {
@@ -260,4 +255,59 @@ test('startup: disposing the effect stops timers and event evaluation', async (t
   emitStatus(ctx)
   await sleep(60)
   assert.deepEqual(ctx.__warnings, [], 'no evaluation after unload')
+})
+
+test('startup: generator loader with real Entry shape warns on a disabled official entry', async (t) => {
+  const ctx = engineCtx({
+    entries: [
+      { id: 'compaction-basic', name: OFFICIAL_PACKAGE, state: 2, disabled: true },
+      { id: 'command-compact', name: COMMAND_COMPACT_PACKAGE, state: 2 },
+    ],
+  })
+  assert.equal(Array.isArray(ctx.loader.entries()), false, 'mock loader returns a generator by default')
+  const [official] = [...ctx.loader.entries()]
+  assert.deepEqual(official.fiber, { state: 2 })
+  assert.equal(official.disabled, true)
+
+  const engine = new DcpEngine(ctx, {})
+  t.after(() => disposeStartup(ctx))
+  shrink(engine, { quietMs: 5, maxWaitMs: 1000 })
+  emitStatus(ctx)
+  await sleep(25)
+  assert.equal(ctx.__warnings.length, 1)
+  assert.match(ctx.__warnings[0], /\/compact is unavailable/)
+  assert.match(ctx.__warnings[0], /official compaction-basic engine is disabled/)
+})
+
+test('startup: an official entry whose own fiber failed to load warns', async (t) => {
+  const ctx = engineCtx({
+    entries: [
+      { id: 'compaction-basic', name: OFFICIAL_PACKAGE, state: 3 },
+      { id: 'command-compact', name: COMMAND_COMPACT_PACKAGE, state: 2 },
+    ],
+  })
+  const engine = new DcpEngine(ctx, {})
+  t.after(() => disposeStartup(ctx))
+  shrink(engine, { quietMs: 5, maxWaitMs: 1000 })
+  emitStatus(ctx)
+  await sleep(25)
+  assert.equal(ctx.__warnings.length, 1)
+  assert.match(ctx.__warnings[0], /\/compact is unavailable/)
+  assert.match(ctx.__warnings[0], /official compaction-basic engine is failed/)
+})
+
+test('startup: a live config edit (loader/volatile-update) re-evaluates and warns', async (t) => {
+  const command = commandEntry({ disabled: true })
+  const ctx = engineCtx({ entries: [officialEntry({ disabled: true }), command] })
+  const engine = new DcpEngine(ctx, {})
+  t.after(() => disposeStartup(ctx))
+  shrink(engine, { quietMs: 5, maxWaitMs: 1000 })
+  await sleep(20)
+  assert.deepEqual(ctx.__warnings, [], 'command disabled -> no warning yet')
+
+  command.disabled = false
+  ctx.emit('loader/volatile-update')
+  await sleep(25)
+  assert.equal(ctx.__warnings.length, 1)
+  assert.match(ctx.__warnings[0], /\/compact is unavailable/)
 })

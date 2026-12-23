@@ -104,19 +104,59 @@ test('fiber.entry and loader.entries() are injected from options', () => {
 
   const entry = { id: 'entry-1', name: 'dsh-dcp', disabled: false, config: { auto: true } }
   const entries = [
-    entry,
-    { id: 'entry-2', name: 'dsh-compaction-basic', disabled: false, config: {} },
+    { id: 'entry-1', name: 'dsh-dcp', state: 2, disabled: false, config: { auto: true } },
+    { id: 'entry-2', name: 'dsh-compaction-basic', state: 3, disabled: true },
   ]
   const ctx = createMockCtx({ entry, entries })
   assert.deepEqual(ctx.fiber.entry, entry)
-  assert.deepEqual(ctx.loader.entries(), entries)
+  const listed = ctx.loader.entries()
+  assert.equal(Array.isArray(listed), false, 'default loader.entries() is a generator')
+  assert.equal(typeof listed[Symbol.iterator], 'function')
+  const materialized = [...listed]
+  assert.equal(materialized.length, 2)
+  const first = materialized[0]
+  assert.deepEqual(first.options, { id: 'entry-1', name: 'dsh-dcp', config: { auto: true } })
+  assert.deepEqual(first.fiber, { state: 2 })
+  assert.deepEqual(first.ctx.fiber, { state: 2 })
+  assert.equal(first.parent, null)
+  assert.equal(first.disabled, false)
+
+  const second = materialized[1]
+  assert.deepEqual(second.options, { id: 'entry-2', name: 'dsh-compaction-basic' })
+  assert.equal(second.fiber.state, 3)
+  assert.equal(second.ctx.fiber.state, 3)
+  assert.equal(second.disabled, true)
+  second.disabled = false
+  assert.equal(second.disabled, false, 'disabled setter stays mutable for tests')
+
   const iso = ctx.isolate('compaction')
   assert.deepEqual(iso.fiber.entry, entry)
-  assert.deepEqual(iso.loader.entries(), entries)
+  assert.equal([...iso.loader.entries()].length, 2)
 
   const withFiber = createMockCtx({ fiber: { name: 'fiber-x' }, entry })
   assert.equal(withFiber.fiber.name, 'fiber-x')
   assert.deepEqual(withFiber.fiber.entry, entry)
+
+  const fullEntries = createMockCtx({
+    entries: [
+      {
+        options: { id: 'full', name: 'full-engine', config: { auto: false } },
+        fiber: { state: 3 },
+        ctx: { fiber: { state: 3 } },
+        parent: null,
+        get disabled() { return false },
+      },
+    ],
+  })
+  const [full] = [...fullEntries.loader.entries()]
+  assert.equal(full.options.id, 'full')
+  assert.equal(full.options.config.auto, false)
+  assert.equal(full.fiber.state, 3)
+  assert.equal(full.ctx.fiber.state, 3)
+  assert.equal(full.disabled, false)
+
+  const asArray = createMockCtx({ entries: entries.map((item) => ({ ...item })), entriesAsArray: true })
+  assert.ok(Array.isArray(asArray.loader.entries()), 'entriesAsArray switches back to a plain array')
 
   const loader = { entries: () => [{ id: 'custom' }] }
   const custom = createMockCtx({ loader })

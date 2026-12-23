@@ -17,6 +17,13 @@
  *  - `fiber.entry` and `loader.entries()` are injected from options for
  *    consumers that inspect entry metadata. The `fiber` option can carry
  *    `state`, `name` and a cordis-shaped `entry` (`{ id, options: { id, name } }`).
+ *    `loader.entries()` returns a generator by default, matching the real
+ *    cordis loader (`entriesAsArray: true` switches it back to a plain array).
+ *    Loader entries are normalized to the real `Entry` shape —
+ *    `{ options: { id, name, config }, fiber: { state }, ctx: { fiber: { state: 2 } },
+ *    parent, get disabled() }` — accepting either full objects or shorthands
+ *    `{ id, name, state, disabled }`; both `fiber.state` and `ctx.fiber.state`
+ *    are populated from `state`.
  *  - `isolate(name)` derives a child ctx that shares `fiber` (and the root
  *    symbol and `reflect.store`) with its parent.
  *  - `reflect.store` mirrors cordis's Impl table: an ordinary object keyed by
@@ -94,10 +101,69 @@ function makeFiber(entry, fiber) {
 }
 
 /**
- * @param {object[]} entries
+ * Normalize a loader entry to the real cordis `Entry` shape. Accepts either a
+ * full entry (`options`, `fiber`, `ctx`, `parent`, `disabled`) or a shorthand
+ * `{ id, name, state, disabled }`, mutating the input object in place so tests
+ * that hold a reference can still toggle `disabled` or inspect it.
+ *
+ * @param {any} entry
+ * @returns {any}
  */
-function makeLoader(entries) {
-  return { entries: () => entries }
+function normalizeLoaderEntry(entry) {
+  if (!entry || typeof entry !== 'object') return entry
+  const optionsIn = entry.options && typeof entry.options === 'object' ? entry.options : {}
+  const id = optionsIn.id ?? entry.id
+  const name = optionsIn.name ?? entry.name
+  const config = optionsIn.config ?? entry.config
+  const state = typeof entry.fiber?.state === 'number'
+    ? entry.fiber.state
+    : typeof entry.state === 'number'
+      ? entry.state
+      : typeof entry.ctx?.fiber?.state === 'number'
+        ? entry.ctx.fiber.state
+        : 2
+  /** @type {Record<string, unknown>} */
+  const options = { ...optionsIn }
+  if (id !== undefined) options.id = id
+  if (name !== undefined) options.name = name
+  if (config !== undefined) options.config = config
+  const fiber = entry.fiber && typeof entry.fiber === 'object' ? { ...entry.fiber, state } : { state }
+  const ctx = entry.ctx && typeof entry.ctx === 'object' && entry.ctx.fiber
+    ? entry.ctx
+    : { fiber: { state } }
+  const parent = entry.parent ?? null
+  let disabled = entry.disabled === true || optionsIn.disabled === true
+
+  entry.options = options
+  entry.fiber = fiber
+  entry.ctx = ctx
+  entry.parent = parent
+  delete entry.id
+  delete entry.name
+  delete entry.state
+  delete entry.config
+  Object.defineProperty(entry, 'disabled', {
+    enumerable: true,
+    configurable: true,
+    get: () => disabled || (parent !== null && parent.disabled === true),
+    set: (/** @type {unknown} */ value) => {
+      disabled = Boolean(value)
+    },
+  })
+  return entry
+}
+
+/**
+ * @param {object[]} entries
+ * @param {boolean} [asArray]
+ */
+function makeLoader(entries, asArray = false) {
+  if (asArray) return { entries: () => entries }
+  return {
+    * entries() {
+      yield* entries
+    },
+  }
 }
 
 /**
@@ -217,6 +283,7 @@ function attachViewMethods(ctx, shared) {
  *   fiber?: object,
  *   entry?: { id?: string, name?: string, disabled?: boolean, config?: unknown },
  *   entries?: object[],
+ *   entriesAsArray?: boolean,
  *   loader?: object,
  *   surfaceTokens?: number,
  *   services?: Record<string, unknown>,
@@ -364,7 +431,10 @@ export function createMockCtx(options = {}) {
   if (fiber !== undefined) root.fiber = fiber
 
   if (options.loader !== undefined) root.loader = options.loader
-  else if (options.entries !== undefined) root.loader = makeLoader(options.entries)
+  else if (options.entries !== undefined) {
+    const entries = options.entries.map((entry) => normalizeLoaderEntry(entry))
+    root.loader = makeLoader(entries, options.entriesAsArray === true)
+  }
 
   if (options.services) Object.assign(root, options.services)
 

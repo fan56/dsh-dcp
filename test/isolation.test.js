@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DcpEngine } from '../lib/index.js'
 import { scanCompactionProviders, OFFICIAL_PACKAGE } from '../lib/coexist.js'
-import { createMockCtx } from './helpers/mock-ctx.js'
+import { createMockCtx, createSiblingCtx } from './helpers/mock-ctx.js'
 
 const kIsolate = Symbol.for('cordis.isolate')
 
@@ -110,7 +110,13 @@ test('a replacement mount isolates when the root is held by another active engin
   assert.notEqual(ctxOf(engine), ctx, 'isolated away from the occupied root')
   assert.equal(ctx.get('compaction'), other, 'other engine keeps the root scope')
   assert.equal(ctxOf(engine).get('compaction'), engine)
-  assert.deepEqual(ctx.__warnings, [])
+  assert.equal(ctx.__warnings.length, 1)
+  const warning = ctx.__warnings[0]
+  assert.match(warning, /isolated scope/)
+  assert.match(warning, /\/compact goes to that root engine/)
+  assert.ok(warning.includes('@deepseek-ai/dsh-compaction-basic'))
+  assert.ok(warning.includes('- insert:'))
+  assert.ok(warning.includes('dsh-dcp'))
 
   const scan = scanCompactionProviders(ctx, ctx.fiber, engine)
   assert.equal(scan.rootHeld?.entryId, 'third')
@@ -128,12 +134,53 @@ test('a missing reflect store isolates instead of throwing', () => {
   assert.equal(ctxOf(engine).get('compaction'), engine)
 })
 
-test('a ctx without isolate falls back to root registration without throwing', () => {
+test('a ctx without isolate falls back to root registration and warns', () => {
   const ctx = engineCtx(dcpEntry)
   ctx.isolate = undefined
   const engine = new DcpEngine(ctx, {})
   assert.equal(ctxOf(engine), ctx)
   assert.equal(ctx.get('compaction'), engine)
+  assert.equal(ctx.__warnings.length, 1)
+  assert.match(ctx.__warnings[0], /no ctx\.isolate\(\)/)
+  assert.match(ctx.__warnings[0], /root compaction scope/)
+})
+
+test('two dsh-dcp engines on one root see each other as siblings and neither pauses', () => {
+  const root = engineCtx(dcpEntry)
+  const first = new DcpEngine(root, {})
+  const secondCtx = createSiblingCtx(root, {
+    id: 'dsh-dcp-2',
+    name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js',
+    state: 2,
+  })
+  const second = new DcpEngine(secondCtx, {})
+
+  function scanOf(engine) {
+    let proto = Object.getPrototypeOf(engine)
+    while (proto) {
+      const key = Object.getOwnPropertySymbols(proto).find((symbol) => symbol.description === 'dsh-dcp.scanProviders')
+      if (key) return engine[key]()
+      proto = Object.getPrototypeOf(proto)
+    }
+    throw new Error('scanProviders symbol not found')
+  }
+
+  const firstScan = scanOf(first)
+  assert.equal(firstScan.mine.length, 1)
+  assert.equal(firstScan.mine[0].entryId, 'dsh-dcp')
+  assert.equal(firstScan.siblings.length, 1)
+  assert.equal(firstScan.siblings[0].entryId, 'dsh-dcp-2')
+  assert.equal(firstScan.others.length, 0)
+
+  const secondScan = scanOf(second)
+  assert.equal(secondScan.mine.length, 1)
+  assert.equal(secondScan.mine[0].entryId, 'dsh-dcp-2')
+  assert.equal(secondScan.siblings.length, 1)
+  assert.equal(secondScan.siblings[0].entryId, 'dsh-dcp')
+  assert.equal(secondScan.others.length, 0)
+
+  assert.equal(first.coexistStatus().auto, 'on')
+  assert.equal(second.coexistStatus().auto, 'on')
 })
 
 test('coexistStatus reports mount modes, auto off and a conservative scan failure', () => {

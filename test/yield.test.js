@@ -265,6 +265,7 @@ test('missing provider store pauses with other-engine-unreadable and warns', asy
   assert.equal(warns.length, 1)
   assert.match(warns[0], /automatic compaction paused/)
   assert.match(warns[0], /cannot read compaction providers/)
+  assert.match(warns[0], /pressure, context-overflow recovery, round and model-switch triggers are off/)
   assert.match(warns[0], /\/dcp compact still works/)
 })
 
@@ -372,6 +373,7 @@ test('pause logs once per transition: source change, reason change, then resume'
     await trigger()
     assert.equal(pausedInfo().length, 1, 'repeated identical pauses log once')
     assert.match(pausedInfo()[0], /live-a/)
+    assert.match(pausedInfo()[0], /pressure, context-overflow recovery, round and model-switch triggers are off/)
     assert.match(pausedInfo()[0], /\/dcp compact still works/)
 
     first.dispose()
@@ -394,6 +396,43 @@ test('pause logs once per transition: source change, reason change, then resume'
     await trigger()
     assert.equal(info.filter((line) => line.includes('automatic compaction resumed')).length, 1)
   })
+})
+
+test('pause logs escape control characters and truncate the entry id', async () => {
+  const infos = []
+  const ctx = engineCtx({
+    logger: {
+      info: (text) => infos.push(String(text)),
+      warn: () => {},
+    },
+  })
+  const hostileId = `evil\nid ${'x'.repeat(300)}`
+  const other = registerOtherEngine(ctx, { id: hostileId, name: 'dsh-hostile', state: 2 })
+  const engine = new DcpEngine(ctx, {})
+  const agent = { session: fakeSession('y10b'), options: {} }
+  await withStubbedSuper('compactIfNeeded', async () => null, async () => {
+    await engine.compactIfNeeded(agent, 'pressure', signal())
+  })
+  const paused = infos.filter((line) => line.includes('automatic compaction paused'))
+  assert.equal(paused.length, 1)
+  assert.equal(paused[0].includes('\n'), false, 'no raw newline in the log line')
+  assert.ok(paused[0].includes('\\n'), 'newline is escaped by JSON.stringify')
+  const start = paused[0].indexOf('active (') + 'active ('.length
+  const end = paused[0].indexOf('); pressure')
+  assert.ok(start > 0 && end > start, 'escaped id is shown')
+  const shownId = paused[0].slice(start, end)
+  assert.ok(shownId.startsWith('"'), 'id is JSON-quoted')
+  assert.ok(shownId.length <= 160, 'entry id is truncated')
+  other.dispose()
+})
+
+test('compactPressure override is a non-enumerable prototype property', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(DcpEngine.prototype, 'compactPressure')
+  assert.ok(descriptor)
+  assert.equal(descriptor.enumerable, false)
+  assert.equal(descriptor.writable, true)
+  assert.equal(descriptor.configurable, true)
+  assert.equal(Object.keys(DcpEngine.prototype).includes('compactPressure'), false)
 })
 
 // ---- 11. derived receivers ----

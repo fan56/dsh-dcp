@@ -319,13 +319,13 @@ test('/dcp status shows the four coexistence lines in en and zh', async () => {
     },
     {
       status: { isolated: false, replacementMount: true, auto: 'paused', pauseReason: 'other-engine', officialAuto: 'unknown', compactEngine: 'other', mount: 'replacement' },
-      zh: ['挂载：根作用域（替换式挂载）', '自动压缩：暂停——另一个压缩引擎在运行', '官方引擎自动压缩：未知', '/compact：其他压缩引擎'],
-      en: ['mount: root scope (replacement mount)', 'auto: paused — another compaction engine is active', 'official engine auto: unknown', '/compact: another compaction engine'],
+      zh: ['挂载：根作用域（替换式挂载）', '自动压缩：暂停——另一个压缩引擎在运行（压力、溢出恢复、轮数、模型切换触发都已停，/dcp compact 仍可用）', '官方引擎自动压缩：未知', '/compact：其他压缩引擎'],
+      en: ['mount: root scope (replacement mount)', 'auto: paused — another compaction engine is active (pressure, overflow recovery, round and model-switch triggers are off; /dcp compact still works)', 'official engine auto: unknown', '/compact: another compaction engine'],
     },
     {
       status: { isolated: true, replacementMount: false, auto: 'paused', pauseReason: 'other-engine-unreadable', officialAuto: 'absent', compactEngine: 'none', mount: 'root' },
-      zh: ['挂载：根作用域', '自动压缩：暂停——读不到其他压缩引擎的状态', '官方引擎自动压缩：未安装', '/compact：不可用（根作用域没有压缩引擎）'],
-      en: ['mount: root scope', 'auto: paused — other compaction providers are unreadable', 'official engine auto: absent', '/compact: unavailable (no compaction engine at the root scope)'],
+      zh: ['挂载：根作用域', '自动压缩：暂停——读不到其他压缩引擎的状态（四类自动触发都已停，/dcp compact 仍可用）', '官方引擎自动压缩：未运行（未安装或已禁用）', '/compact：不可用（根作用域没有压缩引擎）'],
+      en: ['mount: root scope', 'auto: paused — other compaction providers are unreadable (all automatic triggers are off; /dcp compact still works)', 'official engine auto: not running (not installed or disabled)', '/compact: unavailable (no compaction engine at the root scope)'],
     },
   ]
   for (const scenario of scenarios) {
