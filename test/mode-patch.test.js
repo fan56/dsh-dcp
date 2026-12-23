@@ -47,8 +47,11 @@ function findEntry(doc, id = 'dsh-dcp') {
  * our entry's `config.mode` becoming `expectedMode` (or nothing for null).
  */
 function assertOnlyModeChanged(beforeText, afterText, expectedMode, id = 'dsh-dcp') {
-  const beforeDoc = parseYamlStrict(beforeText)
-  const afterDoc = parseYamlStrict(afterText)
+  // The host YAML parser rejects a leading BOM; strip it for the semantic
+  // comparison (the byte-level BOM preservation is asserted separately).
+  const strip = (text) => text.replace(/^\uFEFF/, '')
+  const beforeDoc = parseYamlStrict(strip(beforeText))
+  const afterDoc = parseYamlStrict(strip(afterText))
   const expectedDoc = structuredClone(beforeDoc)
   const expectedMatches = findEntry(expectedDoc, id)
   assert.equal(expectedMatches.length, 1, 'fixture has one entry')
@@ -334,4 +337,54 @@ test('mode-patch: entry without an inline id on the dash line (dash alone) is ha
   const plan = rewritePatchMode(before, { mode: 'manual' })
   assert.equal(plan.action, 'update')
   assertOnlyModeChanged(before, plan.text, 'manual')
+})
+
+test('mode-patch: extra whitespace after the dash and quoted insert keys are recognised', () => {
+  const spaced = rewritePatchMode(
+    `-   insert:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n`,
+    { mode: 'manual' },
+  )
+  assert.equal(spaced.action, 'update')
+  assert.ok(spaced.text.startsWith('-   insert:\n'))
+  assertOnlyModeChanged(`-   insert:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n`, spaced.text, 'manual')
+
+  for (const key of ["'insert'", '"insert"']) {
+    const before = `- ${key}:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n`
+    const after = `- ${key}:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n        mode: manual\n`
+    const plan = rewritePatchMode(before, { mode: 'manual' })
+    assert.equal(plan.action, 'update', key)
+    assert.equal(plan.text, after, key)
+    assertOnlyModeChanged(before, plan.text, 'manual')
+  }
+})
+
+test('mode-patch: mode:auto without whitespace after the colon is unwritable', () => {
+  for (const text of [
+    `- insert:\n    - id: dsh-dcp\n      config:\n        mode:auto\n`,
+    `- insert:\n    - id: dsh-dcp\n      config:\n        mode:'auto'\n`,
+  ]) {
+    const plan = rewritePatchMode(text, { mode: 'manual' })
+    assert.equal(plan.action, 'unwritable')
+    assert.equal('text' in plan, false)
+  }
+})
+
+test('mode-patch: a leading BOM does not hide the first insert block', () => {
+  const before = `\uFEFF- insert:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n`
+  const after = `\uFEFF- insert:\n    - id: dsh-dcp\n      config:\n        thresholdRatio: 0.7\n        mode: manual\n`
+  const plan = rewritePatchMode(before, { mode: 'manual' })
+  assert.equal(plan.action, 'update')
+  assert.equal(plan.text, after)
+  assert.equal(plan.text.charCodeAt(0), 0xFEFF, 'BOM is preserved')
+  assertOnlyModeChanged(before, plan.text, 'manual')
+})
+
+test('mode-patch: a flow-style insert list is unwritable', () => {
+  for (const text of [
+    `- insert: [{ id: dsh-dcp, config: { thresholdRatio: 0.7 } }]\n`,
+    `- insert: []\n`,
+  ]) {
+    const plan = rewritePatchMode(text, { mode: 'manual' })
+    assert.equal(plan.action, 'unwritable')
+  }
 })

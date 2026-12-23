@@ -124,8 +124,13 @@ if (plan.action === 'skip') {
   process.exit(0)
 }
 if (plan.action === 'migrate') {
-  const { backup } = applyMigration(target, plan, { name: ENTRY })
-  console.log(`backup: ${backup}`)
+  const result = applyMigration(target, plan, { name: ENTRY })
+  if (result.action === 'skipped') {
+    console.log(`nothing to migrate in ${target} — the file was already migrated or changed since it was read.`)
+    if (result.note) console.warn(`WARN: ${result.note}`)
+    process.exit(0)
+  }
+  console.log(`backup: ${result.backup}`)
   console.log(`migrated the official compaction-basic entry from disabled: true to config: { auto: false } in ${target}`)
   console.log('restart dsh, then run /dcp status to verify.')
   process.exit(0)

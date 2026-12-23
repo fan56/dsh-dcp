@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DcpEngine } from '../lib/index.js'
 import { OFFICIAL_PACKAGE, COMMAND_COMPACT_PACKAGE } from '../lib/coexist.js'
-import { findSetupMountFile, resolvePatchFile, candidatePatchFiles, profileDirFromTreeFilename, planMigrationCandidates } from '../lib/patch-file.js'
-import { setupMountIds, applyMigration, planPatch } from '../lib/setup.js'
+import { candidatePatchFiles, profileDirFromTreeFilename, planMigrationCandidates } from '../lib/patch-file.js'
+import { applyMigration, planPatch } from '../lib/setup.js'
 import { createMockCtx, registerOtherEngine, listEffects } from './helpers/mock-ctx.js'
 
 const MARKER = '# dsh-dcp — deterministic compaction backend (added by @aiwayds/dsh-dcp setup).'
@@ -339,42 +339,163 @@ test('auto-migration: the locator only considers the current profile patch and t
     { file: join(home, 'cordis.patch.yml'), source: 'home' },
   ])
   // Another profile's setup block is never considered.
-  assert.equal(findSetupMountFile({ id: 'dsh-dcp', home, profileDir: ourProfile }), null)
   assert.deepEqual(planMigrationCandidates({ home, profileDir: ourProfile, name: '@aiwayds/dsh-dcp' }), [])
 
   // Current profile wins over home when both have a setup block.
   writeFileSync(join(ourProfile, 'cordis.patch.yml'), OLD_BLOCK)
   writeFileSync(join(home, 'cordis.patch.yml'), OLD_BLOCK)
-  assert.deepEqual(resolvePatchFile({ id: 'dsh-dcp', home, profileDir: ourProfile }), {
-    file: join(ourProfile, 'cordis.patch.yml'),
-    source: 'profile',
-  })
   assert.deepEqual(planMigrationCandidates({ home, profileDir: ourProfile, name: '@aiwayds/dsh-dcp' }).map((m) => m.source), ['profile', 'home'])
-
-  // Without a profileDir only the home patch is checked.
-  assert.deepEqual(resolvePatchFile({ id: 'dsh-dcp', home }), {
-    file: join(home, 'cordis.patch.yml'),
-    source: 'home',
-  })
-  assert.equal(findSetupMountFile({ id: 'not-ours', home, profileDir: ourProfile }), null)
 })
 
-test('setupMountIds and applyMigration: shared helpers used by the script and the engine', (t) => {
-  assert.deepEqual(setupMountIds(OLD_BLOCK), ['dsh-dcp'])
-  assert.deepEqual(setupMountIds(HANDWRITTEN), [])
-  assert.deepEqual(setupMountIds(''), [])
+test('auto-migration: profileDirFromTreeFilename only accepts directories under $DSH_HOME/profiles', (t) => {
+  const home = makeTempHome('profile-root')
+  const otherHome = makeTempHome('profile-other')
+  const inside = join(home, 'profiles', 'main')
+  const outside = join(otherHome, 'profiles', 'main')
+  mkdirSync(inside, { recursive: true })
+  mkdirSync(outside, { recursive: true })
+  t.after(() => {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(otherHome, { recursive: true, force: true })
+  })
+  withEnv(t, home)
+  assert.equal(profileDirFromTreeFilename(join(inside, 'cordis.yml')), inside)
+  assert.equal(profileDirFromTreeFilename(join(outside, 'cordis.yml')), null, 'another home is rejected')
+  assert.equal(profileDirFromTreeFilename(join(home, 'profiles', 'missing', 'cordis.yml')), null, 'missing dir is rejected')
+})
 
+/** Plan a migration and narrow the result to the migrate variant. */
+function migratePlan(text, sourceText) {
+  const plan = planPatch(text, { name: '@aiwayds/dsh-dcp' })
+  if (plan.action !== 'migrate') throw new Error(`expected a migrate plan, got ${plan.action}`)
+  return sourceText === undefined ? plan : { ...plan, sourceText }
+}
+
+test('applyMigration: shared helper re-plans from the current file and preserves a concurrent edit', (t) => {
   const dir = makeTempHome('apply')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const target = join(dir, 'cordis.patch.yml')
   writeFileSync(target, OLD_BLOCK)
-  const plan = planPatch(OLD_BLOCK, { name: '@aiwayds/dsh-dcp' })
-  assert.equal(plan.action, 'migrate')
+  const plan = migratePlan(OLD_BLOCK, OLD_BLOCK)
+  // The plan was computed at startup; before the timer fires the user adds a
+  // `mode: manual` line under the dsh-dcp entry.
+  const edited = OLD_BLOCK.replace('        language: zh\n', '        language: zh\n        mode: manual\n')
+  writeFileSync(target, edited)
   const now = new Date(2026, 11, 24, 10, 20, 30)
   const result = applyMigration(target, plan, { now, name: '@aiwayds/dsh-dcp' })
+  if (result.action !== 'migrated') throw new Error('expected a migrated result')
   assert.equal(result.backup, `${target}.bak.20261224-102030`)
-  assert.equal(result.text, plan.text)
-  assert.equal(readFileSync(result.backup, 'utf8'), OLD_BLOCK)
+  assert.equal(result.sourceChanged, true)
+  const migrated = readFileSync(target, 'utf8')
+  assert.ok(migrated.includes('        mode: manual\n'), 'concurrent edit is preserved')
+  assert.ok(migrated.includes('  config:\n    auto: false\n'), 'old block is migrated')
+  assert.ok(!migrated.includes('disabled: true'))
+  assert.equal(readFileSync(result.backup, 'utf8'), edited)
+  assert.equal(planPatch(migrated, { name: '@aiwayds/dsh-dcp' }).action, 'skip')
+})
+
+test('applyMigration: skips without writing when the file was already migrated or cannot be read', (t) => {
+  const dir = makeTempHome('apply-skip')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = join(dir, 'cordis.patch.yml')
+  const plan = migratePlan(OLD_BLOCK)
+  writeFileSync(target, plan.text)
+  const skipped = applyMigration(target, plan, { name: '@aiwayds/dsh-dcp' })
+  assert.equal(skipped.action, 'skipped')
+  assert.equal(skipped.backup, null)
   assert.equal(readFileSync(target, 'utf8'), plan.text)
-  assert.equal(planPatch(readFileSync(target, 'utf8'), { name: '@aiwayds/dsh-dcp' }).action, 'skip')
+  assert.deepEqual(readdirSync(dir).filter((f) => f.includes('.bak.')), [])
+
+  const missing = join(dir, 'missing.yml')
+  assert.throws(() => applyMigration(missing, plan, { name: '@aiwayds/dsh-dcp' }), /migration failed: could not read/)
+})
+
+test('applyMigration: preserves the original file mode (0600) and keeps a symlink intact', (t) => {
+  const dir = makeTempHome('perms')
+  const realDir = join(dir, 'real')
+  mkdirSync(realDir, { recursive: true })
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const modeTarget = join(dir, 'mode.yml')
+  writeFileSync(modeTarget, OLD_BLOCK)
+  chmodSync(modeTarget, 0o600)
+  const plan = migratePlan(OLD_BLOCK)
+  applyMigration(modeTarget, plan, { name: '@aiwayds/dsh-dcp' })
+  assert.equal(statSync(modeTarget).mode & 0o777, 0o600, '0600 survives migration')
+  assert.ok(readFileSync(modeTarget, 'utf8').includes('    auto: false\n'))
+
+  const real = join(realDir, 'cordis.patch.yml')
+  writeFileSync(real, OLD_BLOCK)
+  chmodSync(real, 0o640)
+  const link = join(dir, 'cordis.patch.yml')
+  symlinkSync(real, link)
+  const result = applyMigration(link, plan, { name: '@aiwayds/dsh-dcp' })
+  if (result.action !== 'migrated') throw new Error('expected a migrated result')
+  assert.equal(lstatSync(link).isSymbolicLink(), true, 'symlink is still a symlink')
+  assert.equal(readlinkSync(link), real, 'symlink target is unchanged')
+  assert.ok(readFileSync(real, 'utf8').includes('    auto: false\n'), 'real file content updated')
+  assert.equal(statSync(real).mode & 0o777, 0o640, 'real file mode preserved')
+  assert.ok(result.backup.startsWith(`${realpathSync(real)}.bak.`), 'backup sits next to the real file')
+  assert.equal(readFileSync(result.backup, 'utf8'), OLD_BLOCK)
+})
+
+test('applyMigration: a residual hand-written disabled entry still counts as a migrated setup block', (t) => {
+  const dir = makeTempHome('residual')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = join(dir, 'cordis.patch.yml')
+  const text = `${OLD_BLOCK}- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n`
+  writeFileSync(target, text)
+  const plan = migratePlan(text)
+  const result = applyMigration(target, plan, { name: '@aiwayds/dsh-dcp' })
+  assert.equal(result.action, 'migrated')
+  assert.match(String(result.note), /still disabled/)
+  const migrated = readFileSync(target, 'utf8')
+  assert.ok(migrated.includes('    auto: false\n'), 'setup block migrated')
+  assert.ok(migrated.includes("- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n"), 'hand-written entry kept')
+})
+
+test('applyMigration: a true verification failure restores the original file from the backup', (t) => {
+  const dir = makeTempHome('verify-fail')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = join(dir, 'cordis.patch.yml')
+  // Two disabled official entries inside the setup block: migrating one leaves
+  // the other, so the written file is not a clean skip -> verification fails.
+  const text = `${MARKER}
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic'
+  disabled: true
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic'
+  disabled: true
+- insert:
+    - id: dsh-dcp
+      name: '@aiwayds/dsh-dcp'
+`
+  writeFileSync(target, text)
+  const plan = migratePlan(text)
+  assert.throws(
+    () => applyMigration(target, plan, { name: '@aiwayds/dsh-dcp' }),
+    /migration verification failed.*restored/,
+  )
+  assert.equal(readFileSync(target, 'utf8'), text, 'original file restored')
+})
+
+test('auto-migration: an absent official entry stays isolated while the file is still migrated', async (t) => {
+  const home = makeTempHome('absent')
+  const target = join(home, 'cordis.patch.yml')
+  writeFileSync(target, OLD_BLOCK)
+  withEnv(t, home)
+  const { infos, logger } = makeLogger()
+  const ctx = engineCtx([commandEntry()], logger)
+  const engine = new DcpEngine(ctx, {})
+  t.after(() => { disposeAll(ctx); rmSync(home, { recursive: true, force: true }) })
+
+  const isolation = symbolState(engine, 'dsh-dcp.isolation')
+  assert.equal(isolation.isolated, true, 'an absent official entry does not allow occupying the root')
+  assert.equal(isolation.why, 'always-isolated')
+
+  await sleep(25)
+  assert.ok(!readFileSync(target, 'utf8').includes('disabled: true'), 'file still migrated for the next boot')
+  assert.ok(infos.some((line) => line.includes('migrated the mount written by an older setup')))
+  assert.ok(infos.some((line) => line.includes('isolated registration')))
 })
