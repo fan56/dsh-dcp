@@ -1,0 +1,530 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  OFFICIAL_PACKAGE,
+  OFFICIAL_ENTRY_ID,
+  normalizeEntryName,
+  classifyProviderEntry,
+  listCompactionProviders,
+  scanCompactionProviders,
+  decidePause,
+  detectReplacementMount,
+  decideIsolation,
+  officialAutoState,
+  decideCompactMissing,
+  buildStatusSnapshot,
+} from '../lib/coexist.js'
+
+/** Build one synthetic ProviderInfo. */
+function provider(overrides = {}) {
+  return {
+    key: Symbol('scope'),
+    name: 'compaction',
+    fiberName: null,
+    entryId: null,
+    entryName: undefined,
+    state: 2,
+    isActive: true,
+    isTransitioning: false,
+    sameScopeAsRoot: false,
+    impl: null,
+    classify: 'other',
+    ...overrides,
+  }
+}
+
+/** Build one synthetic Scan. */
+function scan(partial = {}) {
+  return { mine: [], official: [], others: [], rootActive: null, error: null, ...partial }
+}
+
+/** An impl whose readable config carries `auto` (or no auto key when omitted). */
+function implConfig(config) {
+  return { value: { config } }
+}
+
+// ---- normalizeEntryName ----
+
+test('normalizeEntryName handles bare, versioned, aliased, URL and path forms', () => {
+  assert.equal(normalizeEntryName(OFFICIAL_PACKAGE), OFFICIAL_PACKAGE)
+  assert.equal(normalizeEntryName('@deepseek-ai/dsh-compaction-basic@0.3.0-rc.1'), OFFICIAL_PACKAGE)
+  assert.equal(normalizeEntryName('@deepseek-ai/dsh-compaction-basic@npm:foo@1'), 'foo')
+  assert.equal(normalizeEntryName('npm:@deepseek-ai/dsh-compaction-basic'), OFFICIAL_PACKAGE)
+  assert.equal(normalizeEntryName('npm:@deepseek-ai/dsh-compaction-basic@^1'), OFFICIAL_PACKAGE)
+  assert.equal(
+    normalizeEntryName('file:///Users/me/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js'),
+    '/Users/me/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js',
+  )
+  assert.equal(
+    normalizeEntryName('/Users/me/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js'),
+    '/Users/me/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js',
+  )
+  assert.equal(
+    normalizeEntryName('C:\\Users\\me\\node_modules\\@deepseek-ai\\dsh-compaction-basic\\lib\\index.js'),
+    'c:/Users/me/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js',
+  )
+})
+
+test('normalizeEntryName strips BOM, paired quotes and whitespace; rejects non-strings/empty', () => {
+  assert.equal(normalizeEntryName("\uFEFF '@deepseek-ai/dsh-compaction-basic' "), OFFICIAL_PACKAGE)
+  assert.equal(normalizeEntryName('"@deepseek-ai/dsh-compaction-basic"'), OFFICIAL_PACKAGE)
+  assert.equal(normalizeEntryName(''), null)
+  assert.equal(normalizeEntryName('   '), null)
+  assert.equal(normalizeEntryName("''"), null)
+  assert.equal(normalizeEntryName(undefined), null)
+  assert.equal(normalizeEntryName(null), null)
+  assert.equal(normalizeEntryName(42), null)
+  assert.equal(normalizeEntryName({}), null)
+})
+
+// ---- classifyProviderEntry ----
+
+test('classifyProviderEntry recognizes the official package and its node_modules path', () => {
+  assert.equal(classifyProviderEntry({ name: OFFICIAL_PACKAGE }), 'official')
+  assert.equal(classifyProviderEntry({ name: `'${OFFICIAL_PACKAGE}'` }), 'official')
+  assert.equal(classifyProviderEntry({ name: 'npm:@deepseek-ai/dsh-compaction-basic@^1' }), 'official')
+  assert.equal(
+    classifyProviderEntry({ name: '/x/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js' }),
+    'official',
+  )
+  assert.equal(
+    classifyProviderEntry({ name: 'C:\\x\\node_modules\\@deepseek-ai\\dsh-compaction-basic\\lib\\index.js' }),
+    'official',
+  )
+})
+
+test('classifyProviderEntry reports other engines and unknown missing names', () => {
+  assert.equal(classifyProviderEntry({ name: '@aiwayds/dsh-dcp' }), 'other')
+  assert.equal(classifyProviderEntry({ name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js' }), 'other')
+  assert.equal(classifyProviderEntry({ name: 'some-third-party-compactor' }), 'other')
+  assert.equal(classifyProviderEntry({ name: '' }), 'unknown')
+  assert.equal(classifyProviderEntry({}), 'unknown')
+  assert.equal(classifyProviderEntry(null), 'unknown')
+  assert.equal(classifyProviderEntry(undefined), 'unknown')
+})
+
+// ---- list / scan over a synthetic reflect store ----
+
+test('listCompactionProviders enumerates only compaction entries across scopes', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  const rootScope = Symbol('root')
+  const otherScope = Symbol('isolated')
+  const root = { [kIsolate]: { compaction: rootScope }, reflect: { store: Object.create(null) } }
+  root[kRoot] = root
+
+  const fiberA = { name: 'DcpEngine', state: 2, entry: { id: 'dsh-dcp', options: { id: 'dsh-dcp', name: '/x/dsh-dcp/lib/index.js' } } }
+  const fiberB = { name: 'BasicCompactionEngine', state: 2, entry: { id: 'compaction-basic', options: { id: 'compaction-basic', name: OFFICIAL_PACKAGE } } }
+  root.reflect.store[rootScope] = { name: 'compaction', ctx: { fiber: fiberB }, value: { config: { auto: true } } }
+  root.reflect.store[otherScope] = { name: 'compaction', ctx: { fiber: fiberA }, value: {} }
+  root.reflect.store[Symbol('unrelated')] = { name: 'llm', ctx: { fiber: fiberA } }
+
+  const { providers, error } = listCompactionProviders(root)
+  assert.equal(error, null)
+  assert.equal(providers.length, 2)
+  const basic = /** @type {any} */ (providers.find((p) => p.entryId === 'compaction-basic'))
+  assert.equal(basic.sameScopeAsRoot, true)
+  assert.equal(basic.classify, 'official')
+  assert.equal(basic.isActive, true)
+  assert.equal(basic.fiberName, 'BasicCompactionEngine')
+  assert.equal(basic.entryName, OFFICIAL_PACKAGE)
+  const mine = /** @type {any} */ (providers.find((p) => p.entryId === 'dsh-dcp'))
+  assert.equal(mine.sameScopeAsRoot, false)
+  assert.equal(mine.classify, 'other')
+})
+
+test('scanCompactionProviders partitions mine/official/others and surfaces rootActive', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  const rootScope = Symbol('root')
+  const otherScope = Symbol('isolated')
+  const thirdScope = Symbol('third')
+  const root = { [kIsolate]: { compaction: rootScope }, reflect: { store: Object.create(null) } }
+  root[kRoot] = root
+
+  const ownFiber = { name: 'DcpEngine', state: 2, entry: { id: 'dsh-dcp', options: { id: 'dsh-dcp', name: '/x/dsh-dcp' } } }
+  const officialFiber = { name: 'BasicCompactionEngine', state: 2, entry: { id: 'compaction-basic', options: { id: 'compaction-basic', name: OFFICIAL_PACKAGE } } }
+  const thirdFiber = { name: 'ThirdEngine', state: 2, entry: { id: 'third', options: { id: 'third', name: 'third-compactor' } } }
+  const officialImpl = { name: 'compaction', ctx: { fiber: officialFiber }, value: { config: { auto: true } } }
+  root.reflect.store[rootScope] = officialImpl
+  root.reflect.store[otherScope] = { name: 'compaction', ctx: { fiber: ownFiber }, value: {} }
+  root.reflect.store[thirdScope] = { name: 'compaction', ctx: { fiber: thirdFiber }, value: { config: { auto: true } } }
+
+  const result = scanCompactionProviders(root, ownFiber)
+  assert.equal(result.error, null)
+  assert.equal(result.mine.length, 1)
+  assert.equal(result.mine[0].entryId, 'dsh-dcp')
+  assert.equal(result.official.length, 1)
+  assert.equal(result.official[0].entryId, 'compaction-basic')
+  assert.equal(result.others.length, 1)
+  assert.equal(result.others[0].entryId, 'third')
+  assert.equal(result.rootActive, result.official[0])
+})
+
+test('scan/list tolerate a malformed provider entry and report an unavailable store as error', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  const rootScope = Symbol('root')
+  const root = { [kIsolate]: { compaction: rootScope }, reflect: { store: Object.create(null) } }
+  root[kRoot] = root
+
+  const goodFiber = { name: 'BasicCompactionEngine', state: 2, entry: { id: 'compaction-basic', options: { id: 'compaction-basic', name: OFFICIAL_PACKAGE } } }
+  root.reflect.store[rootScope] = { name: 'compaction', ctx: { fiber: goodFiber }, value: { config: { auto: true } } }
+  const badKey = Symbol('bad')
+  Object.defineProperty(root.reflect.store, badKey, {
+    enumerable: true,
+    get() { throw new Error('poisoned entry') },
+  })
+
+  const { providers, error } = listCompactionProviders(root)
+  assert.equal(error, null)
+  assert.equal(providers.length, 1)
+
+  const failed = listCompactionProviders({})
+  assert.ok(failed.error)
+  assert.deepEqual(failed.providers, [])
+  const failedScan = scanCompactionProviders({}, null)
+  assert.ok(failedScan.error)
+  assert.deepEqual(failedScan.mine, [])
+  assert.deepEqual(failedScan.official, [])
+  assert.deepEqual(failedScan.others, [])
+  assert.equal(failedScan.rootActive, null)
+})
+
+// ---- decidePause ----
+
+test('decidePause does not pause without another active engine', () => {
+  assert.deepEqual(decidePause(scan()), { paused: false, reason: null, byEntryId: null })
+
+  const inactive = provider({ entryId: 'third', isActive: false, state: 1, impl: implConfig({ auto: true }) })
+  assert.equal(decidePause(scan({ others: [inactive] })).paused, false)
+
+  const officialActive = provider({ entryId: 'compaction-basic', classify: 'official', impl: implConfig({ auto: true }) })
+  assert.equal(decidePause(scan({ official: [officialActive] })).paused, false)
+
+  const mineActive = provider({ entryId: 'dsh-dcp', impl: implConfig({ auto: true }) })
+  assert.equal(decidePause(scan({ mine: [mineActive] })).paused, false)
+})
+
+test('decidePause yields to an active other engine whose auto is not explicitly false', () => {
+  const noAuto = provider({ entryId: 'third', impl: implConfig({}) })
+  assert.deepEqual(decidePause(scan({ others: [noAuto] })), {
+    paused: true,
+    reason: 'other-engine',
+    byEntryId: 'third',
+  })
+
+  const autoOn = provider({ entryId: 'third', impl: implConfig({ auto: true }) })
+  assert.deepEqual(decidePause(scan({ others: [autoOn] })), {
+    paused: true,
+    reason: 'other-engine',
+    byEntryId: 'third',
+  })
+
+  const autoOff = provider({ entryId: 'third', impl: implConfig({ auto: false }) })
+  assert.deepEqual(decidePause(scan({ others: [autoOff] })), { paused: false, reason: null, byEntryId: null })
+})
+
+test('decidePause yields conservatively when the other config is unreadable', () => {
+  const missingConfig = provider({ entryId: 'third', impl: { value: {} } })
+  assert.deepEqual(decidePause(scan({ others: [missingConfig] })), {
+    paused: true,
+    reason: 'other-engine-unreadable',
+    byEntryId: 'third',
+  })
+
+  const throwing = provider({
+    entryId: 'boom',
+    impl: { get value() { throw new Error('nope') } },
+  })
+  assert.deepEqual(decidePause(scan({ others: [throwing] })), {
+    paused: true,
+    reason: 'other-engine-unreadable',
+    byEntryId: 'boom',
+  })
+
+  const nonBoolean = provider({ entryId: 'weird', impl: implConfig({ auto: 'yes' }) })
+  assert.deepEqual(decidePause(scan({ others: [nonBoolean] })), {
+    paused: true,
+    reason: 'other-engine-unreadable',
+    byEntryId: 'weird',
+  })
+})
+
+test('decidePause yields unreadable when the scan itself failed', () => {
+  assert.deepEqual(decidePause(scan({ error: 'store unavailable' })), {
+    paused: true,
+    reason: 'other-engine-unreadable',
+    byEntryId: null,
+  })
+})
+
+test('decidePause prefers unreadable over a readable auto:true other engine', () => {
+  const readable = provider({ entryId: 'third', impl: implConfig({ auto: true }) })
+  const unreadable = provider({ entryId: 'broken', impl: null })
+  assert.deepEqual(decidePause(scan({ others: [readable, unreadable] })), {
+    paused: true,
+    reason: 'other-engine-unreadable',
+    byEntryId: 'broken',
+  })
+})
+
+// ---- detectReplacementMount ----
+
+test('detectReplacementMount recognizes a dsh-dcp path under the official id', () => {
+  const selfUrl = 'file:///Users/me/node_modules/@aiwayds/dsh-dcp/lib/coexist.js'
+  const result = detectReplacementMount({
+    options: { id: OFFICIAL_ENTRY_ID, name: '/Users/me/node_modules/@aiwayds/dsh-dcp/lib/coexist.js' },
+  }, selfUrl)
+  assert.deepEqual(result, { replacement: true, pathMatch: true })
+
+  const quoted = detectReplacementMount({
+    options: { id: OFFICIAL_ENTRY_ID, name: `'${selfUrl}'` },
+  }, selfUrl)
+  assert.deepEqual(quoted, { replacement: true, pathMatch: true })
+})
+
+test('detectReplacementMount is false for the official package or another id', () => {
+  const selfUrl = 'file:///Users/me/dsh-dcp/lib/coexist.js'
+  assert.deepEqual(detectReplacementMount({
+    options: { id: OFFICIAL_ENTRY_ID, name: OFFICIAL_PACKAGE },
+  }, selfUrl), { replacement: false, pathMatch: false })
+
+  assert.deepEqual(detectReplacementMount({
+    options: { id: 'other-id', name: '/Users/me/dsh-dcp/lib/index.js' },
+  }, selfUrl), { replacement: false, pathMatch: false })
+
+  assert.deepEqual(detectReplacementMount(null, selfUrl), { replacement: false, pathMatch: null })
+  assert.deepEqual(detectReplacementMount({ options: { id: OFFICIAL_ENTRY_ID } }, selfUrl), {
+    replacement: true,
+    pathMatch: null,
+  })
+})
+
+// ---- decideIsolation ----
+
+test('decideIsolation keeps root behavior only for an unoccupied replacement mount', () => {
+  assert.deepEqual(decideIsolation({ scan: scan(), replacement: true }), {
+    isolate: false,
+    why: 'replacement-mount',
+  })
+
+  const occupied = provider({ entryId: 'compaction-basic', classify: 'official', sameScopeAsRoot: true })
+  assert.deepEqual(decideIsolation({ scan: scan({ rootActive: occupied }), replacement: true }), {
+    isolate: true,
+    why: 'root-occupied',
+  })
+
+  assert.deepEqual(decideIsolation({ scan: scan(), replacement: false }), {
+    isolate: true,
+    why: 'always-isolated',
+  })
+
+  assert.deepEqual(decideIsolation({ scan: scan({ error: 'boom' }), replacement: true }), {
+    isolate: true,
+    why: 'always-isolated',
+  })
+
+  const mine = provider({ entryId: 'dsh-dcp', sameScopeAsRoot: true })
+  assert.deepEqual(decideIsolation({ scan: scan({ mine: [mine], rootActive: mine }), replacement: true }), {
+    isolate: false,
+    why: 'replacement-mount',
+  })
+})
+
+// ---- officialAutoState ----
+
+test('officialAutoState reports absent/on/off/unknown and loading', () => {
+  assert.deepEqual(officialAutoState(scan()), { state: 'absent', loading: false })
+
+  const loadingOfficial = provider({
+    classify: 'official',
+    state: 1,
+    isActive: false,
+    isTransitioning: true,
+    impl: implConfig({ auto: true }),
+  })
+  assert.deepEqual(officialAutoState(scan({ official: [loadingOfficial] })), {
+    state: 'absent',
+    loading: true,
+  })
+
+  const activeOff = provider({ classify: 'official', impl: implConfig({ auto: false }) })
+  assert.deepEqual(officialAutoState(scan({ official: [activeOff] })), { state: 'off', loading: false })
+
+  const activeOn = provider({ classify: 'official', impl: implConfig({ auto: true }) })
+  assert.deepEqual(officialAutoState(scan({ official: [activeOn] })), { state: 'on', loading: false })
+
+  const activeUnset = provider({ classify: 'official', impl: implConfig({}) })
+  assert.deepEqual(officialAutoState(scan({ official: [activeUnset] })), { state: 'on', loading: false })
+
+  const unreadable = provider({ classify: 'official', impl: null })
+  assert.deepEqual(officialAutoState(scan({ official: [unreadable] })), { state: 'unknown', loading: false })
+
+  assert.deepEqual(officialAutoState(scan({ error: 'boom' })), { state: 'unknown', loading: false })
+
+  const mixed = scan({ official: [loadingOfficial, activeOff] })
+  assert.deepEqual(officialAutoState(mixed), { state: 'off', loading: true })
+})
+
+// ---- decideCompactMissing ----
+
+test('decideCompactMissing warns on a replacement mount', () => {
+  assert.deepEqual(decideCompactMissing({
+    replacement: true,
+    official: 'active',
+    rootActive: true,
+    commandCompact: 'enabled',
+  }), { warn: true, defer: false, why: 'replacement-mount' })
+
+  assert.deepEqual(decideCompactMissing({
+    replacement: true,
+    official: 'loading',
+    rootActive: false,
+    commandCompact: 'enabled',
+  }), { warn: true, defer: true, why: 'replacement-mount' })
+})
+
+test('decideCompactMissing warns when the official engine is unusable and /compact is enabled', () => {
+  /** @type {Array<'disabled' | 'absent' | 'error'>} */
+  const unusable = ['disabled', 'absent', 'error']
+  for (const official of unusable) {
+    assert.deepEqual(decideCompactMissing({
+      replacement: false,
+      official,
+      rootActive: false,
+      commandCompact: 'enabled',
+    }), { warn: true, defer: false, why: `official-${official}` })
+  }
+})
+
+test('decideCompactMissing stays quiet when root is active, command is off, or loading', () => {
+  assert.equal(decideCompactMissing({
+    replacement: false,
+    official: 'disabled',
+    rootActive: true,
+    commandCompact: 'enabled',
+  }).warn, false)
+
+  assert.equal(decideCompactMissing({
+    replacement: false,
+    official: 'disabled',
+    rootActive: false,
+    commandCompact: 'disabled',
+  }).warn, false)
+
+  assert.equal(decideCompactMissing({
+    replacement: false,
+    official: 'disabled',
+    rootActive: false,
+    commandCompact: 'absent',
+  }).warn, false)
+
+  assert.deepEqual(decideCompactMissing({
+    replacement: false,
+    official: 'loading',
+    rootActive: false,
+    commandCompact: 'enabled',
+  }), { warn: false, defer: true, why: 'loading' })
+
+  assert.deepEqual(decideCompactMissing({
+    replacement: false,
+    official: 'active',
+    rootActive: true,
+    commandCompact: 'loading',
+  }), { warn: false, defer: true, why: 'loading' })
+
+  assert.deepEqual(decideCompactMissing({
+    replacement: false,
+    official: 'active',
+    rootActive: true,
+    commandCompact: 'enabled',
+  }), { warn: false, defer: false, why: 'official-active' })
+})
+
+// ---- buildStatusSnapshot ----
+
+test('buildStatusSnapshot reports the isolated/on/official baseline', () => {
+  const officialActive = provider({ entryId: 'compaction-basic', classify: 'official', sameScopeAsRoot: true, impl: implConfig({ auto: true }) })
+  const snapshot = buildStatusSnapshot({
+    scan: scan({ official: [officialActive], rootActive: officialActive }),
+    isolate: true,
+    replacement: false,
+  })
+  assert.deepEqual(snapshot, {
+    isolated: true,
+    replacementMount: false,
+    auto: 'on',
+    pauseReason: null,
+    officialAuto: 'on',
+    compactEngine: 'official',
+  })
+})
+
+test('buildStatusSnapshot reports paused/manual/compactEngine variants', () => {
+  const third = provider({ entryId: 'third', impl: implConfig({ auto: true }) })
+  const paused = buildStatusSnapshot({
+    scan: scan({ others: [third], rootActive: third }),
+    isolate: true,
+    replacement: false,
+  })
+  assert.equal(paused.auto, 'paused')
+  assert.equal(paused.pauseReason, 'other-engine')
+  assert.equal(paused.officialAuto, 'absent')
+  assert.equal(paused.compactEngine, 'other')
+
+  const manual = buildStatusSnapshot({
+    scan: scan({ others: [third] }),
+    isolate: false,
+    replacement: true,
+    mode: 'manual',
+  })
+  assert.equal(manual.auto, 'off')
+  assert.equal(manual.pauseReason, null)
+  assert.equal(manual.isolated, false)
+  assert.equal(manual.replacementMount, true)
+  assert.equal(manual.compactEngine, 'none')
+
+  const mine = provider({ entryId: 'dsh-dcp', sameScopeAsRoot: true })
+  const mineSnapshot = buildStatusSnapshot({
+    scan: scan({ mine: [mine], rootActive: mine }),
+    isolate: false,
+    replacement: true,
+  })
+  assert.equal(mineSnapshot.compactEngine, 'mine')
+
+  const unreadable = provider({ entryId: 'broken', impl: null })
+  const pausedUnreadable = buildStatusSnapshot({
+    scan: scan({ others: [unreadable] }),
+    isolate: true,
+    replacement: false,
+  })
+  assert.equal(pausedUnreadable.auto, 'paused')
+  assert.equal(pausedUnreadable.pauseReason, 'other-engine-unreadable')
+
+  const failed = buildStatusSnapshot({
+    scan: scan({ error: 'store unavailable' }),
+    isolate: true,
+    replacement: false,
+  })
+  assert.equal(failed.auto, 'paused')
+  assert.equal(failed.pauseReason, 'other-engine-unreadable')
+  assert.equal(failed.officialAuto, 'unknown')
+})
+
+test('buildStatusSnapshot never leaks raw paths, fiber refs or entry names', () => {
+  const third = provider({
+    entryId: 'third',
+    entryName: '/secret/path/node_modules/third/index.js',
+    impl: implConfig({ auto: true }),
+  })
+  const snapshot = buildStatusSnapshot({
+    scan: scan({ others: [third] }),
+    isolate: true,
+    replacement: false,
+  })
+  const serialized = JSON.stringify(snapshot)
+  assert.ok(!serialized.includes('/secret/path'))
+  assert.ok(!serialized.includes('third/index.js'))
+  assert.equal(snapshot.pauseReason, 'other-engine')
+})
