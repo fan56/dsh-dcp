@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-dcp",
-  "version": "0.17.2",
+  "version": "0.18.0",
   "description": "Deterministic zero-LLM context compaction for dsh — /dcp command, works out of the box.",
   "type": "module",
   "main": "lib/index.js",
@@ -11,7 +11,10 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./client/index.js",
-    "./summarizer": "./lib/summarizer.js",
+    "./summarizer": {
+      "types": "./types/summarizer.d.ts",
+      "default": "./lib/summarizer.js"
+    },
     "./config": "./lib/config.js",
     "./setup": "./lib/setup.js",
     "./package.json": "./package.json",
@@ -19,6 +22,7 @@
   },
   "files": [
     "lib",
+    "types/summarizer.d.ts",
     "client",
     "scripts",
     "skills",
@@ -34,7 +38,7 @@
     "test": "node --test && node test/packaged-upgrade.test.mjs",
     "setup": "node scripts/setup.mjs",
     "link:closure": "node scripts/link-dsh-closure.mjs",
-    "check": "tsc --noEmit -p tsconfig.json",
+    "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.types.json",
     "smoke": "node scripts/smoke-boot.mjs",
     "smoke:web": "node scripts/smoke-web-ui.mjs"
   },
