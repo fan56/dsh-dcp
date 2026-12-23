@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   clip,
   parseCheckpointSections,
@@ -440,4 +441,129 @@ test('CJK hard-truncation stays within targetTokens without splitting surrogate 
       i += 1
     }
   }
+})
+
+test('summarizeDeterministically returns an empty summary for empty input', () => {
+  const expected = {
+    summary: [{ type: 'text', text: '' }],
+    provider: 'dsh-dcp',
+    model: 'deterministic-v1',
+  }
+  assert.deepEqual(summarizeDeterministically({ messages: [] }), expected)
+  assert.deepEqual(summarizeDeterministically({ messages: [] }, dcp), expected)
+})
+
+test('summarizeDeterministically rejects invalid maxSummaryTokens values with TypeError', () => {
+  const input = { messages: sampleRegion() }
+  for (const value of [0, -1, 1.5, '2048']) {
+    assert.throws(
+      () => summarizeDeterministically(input, { ...dcp, maxSummaryTokens: value }),
+      (/** @type {any} */ error) =>
+        error instanceof TypeError
+        && error.message.includes('maxSummaryTokens')
+        && error.message.includes(String(value)),
+      `maxSummaryTokens=${String(value)} must throw TypeError naming the field and value`,
+    )
+  }
+})
+
+test('summarizeDeterministically keeps the 40-codepoint floor under maxSummaryTokens 1', () => {
+  const result = summarizeDeterministically({ messages: sampleRegion() }, { ...dcp, maxSummaryTokens: 1 })
+  const points = [...result.summary[0].text]
+  assert.ok(points.length <= 40, `expected <= 40 code points, got ${points.length}`)
+  assert.ok(points.length > 0)
+})
+
+test('summarizeDeterministically fills defaults for partial or omitted dcp config', () => {
+  const input = { messages: sampleRegion() }
+  const baseline = summarizeDeterministically(input, {
+    dedup: true,
+    purgeErrors: true,
+    maxItems: 10,
+    maxItemChars: 200,
+    maxSummaryTokens: 2048,
+    language: 'en',
+    tokenEstimate: 'cjk',
+    protectedTools: ['write', 'edit', 'apply_patch'],
+    protectedFilePatterns: [],
+  })
+  for (const partial of [undefined, {}, { dedup: true }, { maxSummaryTokens: 2048 }, { language: 'en', tokenEstimate: 'cjk' }]) {
+    const result = summarizeDeterministically(input, partial)
+    assert.equal(result.provider, 'dsh-dcp')
+    assert.ok(result.summary[0].text.length > 0)
+    assert.ok(!result.summary[0].text.includes('NaN'), `no NaN budget for dcp=${JSON.stringify(partial)}`)
+    assert.deepEqual(result, baseline, `partial dcp=${JSON.stringify(partial)} must match full defaults`)
+  }
+})
+
+test('summarizeDeterministically rejects malformed input and dcp with TypeError', () => {
+  const isTypeError = (field, value) => (/** @type {any} */ error) =>
+    error instanceof TypeError && error.message.includes(field) && error.message.includes(value)
+  assert.throws(() => summarizeDeterministically(/** @type {any} */ (null), dcp), isTypeError('input', 'null'), 'null input')
+  assert.throws(() => summarizeDeterministically(/** @type {any} */ ({}), dcp), isTypeError('messages', 'undefined'), 'missing messages')
+  assert.throws(() => summarizeDeterministically(/** @type {any} */ ({ messages: 'nope' }), dcp), isTypeError('messages', '"nope"'), 'non-array messages')
+  assert.throws(() => summarizeDeterministically({ messages: sampleRegion() }, /** @type {any} */ ('nope')), isTypeError('dcp', '"nope"'), 'non-object dcp')
+  assert.throws(() => summarizeDeterministically({ messages: sampleRegion() }, /** @type {any} */ (null)), isTypeError('dcp', 'null'), 'null dcp')
+})
+
+test('summarizeDeterministically rejects invalid language and tokenEstimate with TypeError', () => {
+  const input = { messages: sampleRegion() }
+  assert.throws(
+    () => summarizeDeterministically(input, { ...dcp, language: 'fr' }),
+    (/** @type {any} */ error) => error instanceof TypeError && error.message.includes('language') && error.message.includes('"fr"'),
+  )
+  assert.throws(
+    () => summarizeDeterministically(input, { ...dcp, tokenEstimate: 'xxl' }),
+    (/** @type {any} */ error) => error instanceof TypeError && error.message.includes('tokenEstimate') && error.message.includes('"xxl"'),
+  )
+})
+
+test('summarizeDeterministically calls a custom estimator per message and on synthetic candidate messages', () => {
+  const regionMessage = user('请修复登录页跳转问题并补充回归测试')
+  const calls = /** @type {any[]} */ ([])
+  const recordingEstimator = (/** @type {any} */ message) => {
+    calls.push(message)
+    return Math.ceil(JSON.stringify(message.content ?? []).length / 4)
+  }
+  summarizeDeterministically({ messages: [regionMessage] }, { maxSummaryTokens: 12 }, recordingEstimator)
+  assert.equal(calls[0], regionMessage, 'first call receives the region message itself')
+  assert.ok(calls.length >= 2, 'candidate summary text is estimated too')
+  for (const call of calls.slice(1)) {
+    assert.deepEqual(Object.keys(call).sort(), ['content', 'role', 'source'])
+    assert.equal(call.role, 'user')
+    assert.deepEqual(call.source, { kind: 'user' })
+    assert.equal(call.content.length, 1)
+    assert.equal(call.content[0].type, 'text')
+    assert.equal(typeof call.content[0].text, 'string')
+  }
+})
+
+test('summarizeDeterministically rejects non-finite estimator results with TypeError', () => {
+  const input = { messages: sampleRegion() }
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, /** @type {any} */ ('many')]) {
+    assert.throws(
+      () => summarizeDeterministically(input, dcp, () => bad),
+      (/** @type {any} */ error) =>
+        error instanceof TypeError
+        && error.message.includes('estimateMessageLike')
+        && (String(bad) === 'NaN' ? error.message.includes('NaN') : true),
+    )
+  }
+})
+
+test('summarizeDeterministically is deterministic without a custom estimator or full config', () => {
+  const input = { messages: sampleRegion() }
+  const first = summarizeDeterministically(input)
+  const second = summarizeDeterministically(input)
+  assert.deepEqual(first, second)
+})
+
+test('checkpoint predicate resolves through the package ./checkpoint subpath', async () => {
+  const pkgUrl = new URL('../node_modules/@deepseek-ai/dsh-compaction/package.json', import.meta.url)
+  const pkg = JSON.parse(readFileSync(pkgUrl, 'utf8'))
+  assert.ok(pkg.exports['./checkpoint'], 'exports map declares ./checkpoint')
+  const checkpointModule = await import('@deepseek-ai/dsh-compaction/checkpoint')
+  assert.equal(typeof checkpointModule.isCompactCheckpointSource, 'function')
+  assert.equal(checkpointModule.isCompactCheckpointSource(/** @type {any} */ ({ kind: 'compact-checkpoint', compactionId: 'c1' })), true)
+  assert.equal(checkpointModule.isCompactCheckpointSource({ kind: 'user' }), false)
 })
