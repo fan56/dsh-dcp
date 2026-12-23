@@ -116,9 +116,12 @@ export interface DshDcpService {
   /**
    * Change the mode. The engine instance and this service object stay the
    * same across calls: `setMode` never remounts the engine and never rewrites
-   * the host's effective config object; persistence only goes through
-   * `settings.mutate`, synced by the host hot-update mechanism, so consecutive
-   * calls never report `not-loaded` while the engine stays loaded.
+   * the host's effective config object. Persistence goes through the host
+   * `settings.mutate` first; when the host refuses or is unavailable, it
+   * falls back to rewriting this entry's `mode:` line in the patch file
+   * (`storage: 'file'`, read at the next boot), synced by the host
+   * hot-update mechanism, so consecutive calls never report `not-loaded`
+   * while the engine stays loaded.
    *
    * Calls on one engine are serialized: they run one after another in call
    * order, the last call wins, `previous` is the value read inside the queue,
@@ -129,11 +132,15 @@ export interface DshDcpService {
    * rolls back; the default keeps the in-memory change and returns
    * `{ persisted: false, reason: 'not-writable' }`.
    *
-   * `persist: false`, the not-writable fallback and `/dcp set mode` set a
-   * run-scoped override that survives saves of other config keys; it is
-   * cleared by a successful persisted `setMode` or when the file's `mode` is
-   * changed elsewhere. A request for the mode already in effect still runs
-   * (idempotent write; the event has `previous === mode`).
+   * `persist: false`, the not-writable fallback, `/dcp set mode` and a
+   * file-fallback write keep a run-scoped override that survives saves of
+   * other config keys. The override is cleared only by a successful
+   * `storage: 'settings'` write (the only path whose write clears it), or when
+   * a host config update carries the same value as the override; a
+   * file-fallback override is kept across updates that still carry the older
+   * loader value, because the file is authoritative until the next boot. A
+   * request for the mode already in effect still runs (idempotent write; the
+   * event has `previous === mode`).
    *
    * Options: `options` is an object or omitted; `persist` is
    * `true | false | 'required'` (default `true`); `expectedRevision` is a

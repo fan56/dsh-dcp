@@ -790,6 +790,12 @@ test('parseDcpMode safely rejects null-prototype objects and the public api is f
 
 // ---- explicit mode writes and the run override ----
 
+/** Read the engine's runtime mode override (private symbol) for assertions. */
+function modeOverrideOf(engine) {
+  const key = Object.getOwnPropertySymbols(engine).find((symbol) => symbol.description === 'dsh-dcp.modeOverride')
+  return key ? /** @type {any} */ (engine)[key] : undefined
+}
+
 test('a volatile update naming the mode path clears the override even when the value is unchanged (path arrays)', async () => {
   let fileMode = 'auto'
   const settings = createSettings({ revision: 3 })
@@ -850,11 +856,12 @@ test('a volatile update without paths keeps the override when the value is uncha
   assert.equal(api.getMode(), 'manual')
 })
 
-test('an explicit same-value mode write announced by settings/document-updated clears the override', async () => {
+test('settings/document-updated lets a session override yield to an explicit host write', async () => {
   const settings = createSettings({ revision: 3 })
   const entry = { id: 'dsh-dcp', name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js', config: { thresholdRatio: 0.7 } }
   const ctx = engineCtx({ services: { settings: settings.service }, entries: [entry] })
-  const engine = new DcpEngine(ctx, boxedConfig(settings))
+  const raw = { mode: { get: () => entry.options.config.mode ?? 'auto' } }
+  const engine = new DcpEngine(ctx, raw)
   const api = ctx.get('dshDcp')
   assert.equal(entry.options.config.mode, undefined)
 
@@ -865,11 +872,12 @@ test('an explicit same-value mode write announced by settings/document-updated c
   ctx.emit('settings/document-updated', 'dsh-dcp', 1)
   assert.equal(api.getMode(), 'manual')
 
-  // Another writer explicitly writes mode: auto (same resolved value as before).
+  // Another writer explicitly writes mode: auto via settings.mutate.
   entry.options.config.mode = 'auto'
   ctx.emit('settings/document-updated', 'dsh-dcp', 2)
   assert.equal(engine.dcp.mode, 'auto')
   assert.equal(api.getMode(), 'auto')
+  assert.equal(modeOverrideOf(engine), undefined)
 })
 
 test('unload during a successful save still reports revision, with and without expectedRevision', async () => {

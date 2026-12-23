@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DcpEngine } from '../lib/index.js'
 import { DCP_MODE_EVENT, DCP_MODE_ERROR_CODES, DcpModeError } from '../lib/mode.js'
-import { createMockCtx } from './helpers/mock-ctx.js'
+import { createMockCtx, listEffects } from './helpers/mock-ctx.js'
 
 const ENTRY_ID = 'dsh-dcp'
 const ENTRY_NAME = '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js'
@@ -34,12 +34,13 @@ function entryWithProfile(profileDir) {
   return baseEntry({ parent: { tree: { filename: join(profileDir, 'cordis.yml') } } })
 }
 
-/** @param {{ services?: Record<string, any>, entries?: any[], entry?: any }} [options] */
+/** @param {{ services?: Record<string, any>, entries?: any[], entry?: any, logger?: any }} [options] */
 function engineCtx(options = {}) {
-  const { services, entries, entry = baseEntry() } = options
+  const { services, entries, entry = baseEntry(), logger } = options
   return createMockCtx({
     services,
     entries,
+    logger,
     fiber: { state: 2, name: 'DcpEngine', entry },
   })
 }
@@ -374,4 +375,188 @@ test('file fallback: profile patch without our entry falls through to the home p
   assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: true, storage: 'file' })
   assert.equal(readFileSync(profilePatch, 'utf8'), profileText)
   assert.equal(readFileSync(homePatch, 'utf8'), SETUP_PATCH_MANUAL)
+})
+
+/** Read the engine's runtime mode override and its source (private symbols). */
+function modeOverrideOf(engine) {
+  const symbols = Object.getOwnPropertySymbols(engine)
+  const override = symbols.find((symbol) => symbol.description === 'dsh-dcp.modeOverride')
+  const source = symbols.find((symbol) => symbol.description === 'dsh-dcp.modeOverrideSource')
+  return { override: override ? engine[override] : undefined, source: source ? engine[source] : undefined }
+}
+
+function disposeService(ctx) {
+  const effect = listEffects(ctx).find((entry) => entry.label === 'dsh-dcp dshDcp service')
+  assert.ok(effect, 'dshDcp service effect registered')
+  for (const dispose of effect.disposers) dispose()
+  effect.disposed = true
+}
+
+test('file fallback: alternating calls keep memory in sync when document-updated fires during mutate', async (t) => {
+  const home = makeTempHome(t)
+  const file = writeHomePatch(home)
+  /** @type {any} */
+  const entry = baseEntry()
+  entry.options.config = {}
+  let stale = 'auto'
+  const ctx = engineCtx({
+    entries: [entry],
+    services: {
+      settings: {
+        describe: () => [{ ns: ENTRY_ID, revision: 3, value: { mode: stale } }],
+        async mutate() {
+          // The host's describe notices the patch file changed by our previous
+          // fallback write and announces a document update with the loader's
+          // stale value, then refuses the write.
+          entry.options.config.mode = stale
+          ctx.emit('settings/document-updated', ENTRY_ID, 3)
+          throw new Error(HOST_REFUSAL)
+        },
+      },
+    },
+  })
+  const raw = { mode: { get: () => entry.options.config.mode }, dedup: { get: () => true } }
+  const engine = new DcpEngine(ctx, raw)
+  const api = ctx.get('dshDcp')
+  let previous = 'auto'
+  for (const target of ['manual', 'auto', 'manual', 'auto', 'manual']) {
+    stale = previous
+    const result = await api.setMode(target)
+    assert.deepEqual(result, { mode: target, previous, persisted: true, storage: 'file' })
+    assert.equal(api.getMode(), target, `getMode reflects ${target}`)
+    assert.equal(engine.dcp.mode, target)
+    assert.equal(modeOverrideOf(engine).override, target)
+    assert.equal(modeOverrideOf(engine).source, 'file')
+    assert.ok(readFileSync(file, 'utf8').includes(`mode: ${target}\n`))
+    previous = target
+  }
+})
+
+test('file fallback: a volatile-update naming mode with the old loader value keeps the file-persisted override', async (t) => {
+  const home = makeTempHome(t)
+  writeHomePatch(home)
+  let loaderMode = 'auto'
+  const debug = []
+  const logger = { info: () => {}, warn: () => {}, debug: (message) => debug.push(String(message)) }
+  /** @type {any} */
+  const entry = baseEntry()
+  entry.options.config = {}
+  const ctx = engineCtx({
+    services: { settings: refusingSettings().service },
+    entries: [entry],
+    logger,
+  })
+  const engine = new DcpEngine(ctx, { mode: { get: () => loaderMode }, dedup: { get: () => true } })
+  const api = ctx.get('dshDcp')
+
+  assert.deepEqual(await api.setMode('manual'), { mode: 'manual', previous: 'auto', persisted: true, storage: 'file' })
+  assert.equal(api.getMode(), 'manual')
+
+  // The loader still reports the old value on an unrelated mode-path update.
+  ctx.emit('loader/volatile-update', [['mode']])
+  assert.equal(api.getMode(), 'manual', 'file-persisted value survives a stale volatile update')
+  assert.equal(modeOverrideOf(engine).override, 'manual')
+  assert.ok(debug.some((line) => line.includes('keeping the file-persisted mode')))
+
+  // A document-updated carrying a different loader value must not clobber it either.
+  entry.options.config.mode = 'auto'
+  ctx.emit('settings/document-updated', ENTRY_ID, 4)
+  assert.equal(api.getMode(), 'manual')
+  assert.equal(modeOverrideOf(engine).override, 'manual')
+
+  // Once the loader reports the same value, the override is cleared.
+  loaderMode = 'manual'
+  ctx.emit('loader/volatile-update', [['mode']])
+  assert.equal(api.getMode(), 'manual')
+  assert.equal(modeOverrideOf(engine).override, undefined)
+})
+
+test('file fallback: an unloaded engine never writes the patch file', async (t) => {
+  const home = makeTempHome(t)
+  const file = writeHomePatch(home)
+  const gate = (() => {
+    let resolve = () => {}
+    const promise = new Promise((r) => { resolve = () => r(undefined) })
+    return { promise, resolve }
+  })()
+  const ctx = engineCtx({
+    services: {
+      settings: {
+        describe: () => [{ ns: ENTRY_ID, revision: 3, value: { mode: 'auto' } }],
+        async mutate() {
+          await gate.promise
+          throw new Error(HOST_REFUSAL)
+        },
+      },
+    },
+  })
+  const engine = new DcpEngine(ctx, { mode: { get: () => 'auto' } })
+  const api = ctx.get('dshDcp')
+
+  const pending = api.setMode('manual')
+  await new Promise((resolve) => setImmediate(resolve))
+  disposeService(ctx)
+  gate.resolve()
+  const result = await pending
+  assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: false, reason: 'not-writable' })
+  assert.equal(readFileSync(file, 'utf8'), SETUP_PATCH, 'file untouched after unload')
+  assert.equal(existsSync(join(home, BACKUP_NAME)), false)
+
+  const gate2 = (() => {
+    let resolve = () => {}
+    const promise = new Promise((r) => { resolve = () => r(undefined) })
+    return { promise, resolve }
+  })()
+  const ctx2 = engineCtx({
+    services: {
+      settings: {
+        describe: () => [{ ns: ENTRY_ID, revision: 3, value: { mode: 'auto' } }],
+        async mutate() {
+          await gate2.promise
+          throw new Error(HOST_REFUSAL)
+        },
+      },
+    },
+  })
+  new DcpEngine(ctx2, { mode: { get: () => 'auto' } })
+  const api2 = ctx2.get('dshDcp')
+  const pending2 = api2.setMode('manual', { persist: 'required' })
+  await new Promise((resolve) => setImmediate(resolve))
+  disposeService(ctx2)
+  gate2.resolve()
+  await assert.rejects(
+    pending2,
+    (error) => error instanceof DcpModeError && error.code === DCP_MODE_ERROR_CODES.notWritable,
+  )
+  assert.equal(readFileSync(file, 'utf8'), SETUP_PATCH, 'file untouched after unload (required)')
+})
+
+test('file fallback: preserves a 0600 file mode and keeps a symlinked patch intact', async (t) => {
+  const home = makeTempHome(t)
+  const file = writeHomePatch(home)
+  chmodSync(file, 0o600)
+  const ctx = engineCtx()
+  new DcpEngine(ctx, { mode: { get: () => 'auto' } })
+  const api = ctx.get('dshDcp')
+  assert.equal((await api.setMode('manual')).persisted, true)
+  assert.equal(statSync(file).mode & 0o777, 0o600, '0600 survives the mode rewrite')
+
+  const home2 = mkdtempSync(join(tmpdir(), 'dcp-mode-symlink-'))
+  t.after(() => rmSync(home2, { recursive: true, force: true }))
+  const realDir = join(home2, 'real')
+  mkdirSync(realDir, { recursive: true })
+  const real = join(realDir, 'cordis.patch.yml')
+  writeFileSync(real, SETUP_PATCH)
+  const link = join(home2, 'cordis.patch.yml')
+  symlinkSync(real, link)
+  process.env.DSH_HOME = home2
+  const ctx2 = engineCtx()
+  new DcpEngine(ctx2, { mode: { get: () => 'auto' } })
+  const api2 = ctx2.get('dshDcp')
+  assert.deepEqual(await api2.setMode('manual'), { mode: 'manual', previous: 'auto', persisted: true, storage: 'file' })
+  assert.equal(lstatSync(link).isSymbolicLink(), true, 'symlink stays a symlink')
+  assert.equal(readlinkSync(link), real, 'symlink target unchanged')
+  assert.equal(readFileSync(real, 'utf8'), SETUP_PATCH_MANUAL, 'real file updated')
+  assert.equal(existsSync(`${real}.bak.dsh-dcp`), true, 'rolling backup sits next to the real file')
+  assert.equal(existsSync(`${link}.bak.dsh-dcp`), false)
 })
