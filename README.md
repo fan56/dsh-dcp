@@ -18,7 +18,8 @@
 
 ## 亮点
 
-- **压缩零 LLM 调用。** 只替换官方 `compaction-basic` 的"摘要"这一环：不请模型重写历史，压缩即时完成、不花额外 token。
+- **压缩零 LLM 调用。** dsh-dcp 自己完成确定性压缩：不请模型重写历史，压缩即时完成、不花额外 token。
+- **与官方和其他压缩引擎并存。** 官方 `compaction-basic` 保留加载（只关它的自动压缩），dsh-dcp 在隔离作用域里注册；遇到别的压缩引擎会主动让位，安装顺序无关。
 - **输出可复现。** 相同对话永远得到相同检查点，可以 diff、可以回归测试。
 - **中文友好。** 用户原话、路径、命令、报错逐字保留，不转写英文；token 按 CJK 真实密度计价，中文会话不会被预算饿死。
 - **继承官方全部安全机制。** 压力触发、保留尾巴、事务锁、tool-pairing 边界都是 dsh 官方实现，检查点格式与官方互相兼容。
@@ -82,6 +83,25 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 
 装完重启 dsh。dsh-dcp 只对挂载了它的 profile 生效；没挂载的 profile（例如 web）继续用官方压缩，不受影响。
 
+两种方式写入的补丁一致：官方 `compaction-basic` 保留加载并设 `config: { auto: false }`（只关自动压缩，`/compact` 仍归官方 LLM 摘要），另起一段 `id: dsh-dcp` 在隔离的 `compaction` 作用域挂载 dsh-dcp，不占用根上的服务名。
+
+**升级说明**：从 0.17.x 及更早版本升级，bundle 方式升级包即拿到新补丁，无需操作；用 `npx dsh-dcp-setup` 独立挂载的，**重跑一次同一条 setup 命令**即可原地迁移（带日期备份，文件其余内容不动，可重复执行）。没重跑之前：官方引擎仍被禁用，而 dsh-dcp 已进隔离区，所以 `/compact` 不可用（启动时有一条告警说明怎么做）；dsh-dcp 的自动压缩和 `/dcp compact` 都正常。用户手写的 `disabled: true`（不带 setup 标记）不会被自动改，只提示。
+
+## 与其他压缩引擎并存
+
+- **两个手动命令各归各的**：`/compact` 归根作用域上的引擎——默认是官方引擎（调 LLM 做摘要）；`/dcp`、`/dcp compact` 是 dsh-dcp 自己的确定性压缩。
+- **让位规则**：dsh-dcp 的四类自动触发（压力、溢出恢复、轮数、模型切换）在触发时会检查是否有别的非官方压缩引擎处于运行状态；有，就暂停 dsh-dcp 的自动压缩（除非那个引擎自己的 `config.auto` 明确为 `false`）。官方引擎不参与这个判断（它本来就该并存）。手动 `/dcp compact` 在暂停期间照常可用。暂停与恢复各记一行日志（只在该状态变化时记）。
+- **与其他压缩引擎（如 dsh-live-compact）并存**：对方占根作用域；对方要不要替换或禁用官方引擎由对方自己负责——对方禁用了官方引擎，`/compact` 就落到对方身上。安装顺序无关。
+- **替换式挂载仍然支持**（老装法：补丁条目 `id: compaction-basic` 但 `name` 指向 dsh-dcp）：根作用域空闲时 dsh-dcp 照旧注册在根上（`/compact` 跑的是 dsh-dcp），启动时打一条告警并给出迁移步骤；根被占时改走隔离。
+- **`/dcp status` 新增几行**：挂载位置（隔离 / 根 / 替换式）、自动压缩状态（开 / 暂停及原因 / 关）、官方引擎自动压缩状态、`/compact` 归谁。Web/Desktop 的统计接口 `/api/dsh-dcp/stats` 多一个 `coexist` 字段，只含布尔值与枚举，不含其他插件的名字或路径。
+- **卸载/停用插件时**：在途的压缩会被中止，相关的会话补一次存盘，整个过程限时约 2 秒。
+
+| 命令 / 触发 | 归谁 |
+|---|---|
+| `/compact` | 根作用域引擎——默认官方 `compaction-basic`（LLM 摘要）；被其他引擎替换时归对方 |
+| `/dcp`、`/dcp compact` | dsh-dcp 确定性压缩（暂停期间也可用） |
+| 压力 / 溢出恢复 / 轮数 / 模型切换 | dsh-dcp；检测到其他非官方压缩引擎运行时暂停自动压缩 |
+
 ## 开启
 
 装上即生效（默认值可用），压缩按五类触发自动发生：
@@ -92,12 +112,12 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 | 溢出恢复 | 模型报 context 超限时自动压缩（继承官方） |
 | 轮数 | 每累计 50 条 assistant message 压缩一次（`roundInterval`，0 关闭） |
 | 模型切换 | 默认追加一行提醒"建议先 `/dcp compact`"（`onModelSwitch`，可设 `auto`/`off`） |
-| 手动 | `/dcp`、`/dcp compact`、`/compact` 随时可用 |
+| 手动 | `/dcp`、`/dcp compact` 随时可用；`/compact` 归根作用域引擎（默认官方） |
 
 ## 更多细节
 
 - **配置全表、`/dcp` 命令全表、触发机制、卸载与已知边界** — [中文](docs/configuration.md) · [English](docs/configuration.en.md)
-- **不做语义归纳**：dsh-dcp 保留"出现过的事实"，不"理解"代码；需要深度语义摘要请继续用官方 `compaction-basic`。`/compact`、检查点卡片与基础超长工具结果截断仍由 dsh 宿主负责；dsh-dcp 额外提供重复调用与陈旧报错的零 LLM 表面剪枝。
+- **不做语义归纳**：dsh-dcp 保留"出现过的事实"，不"理解"代码；需要深度语义摘要请继续用官方 `compaction-basic`。`/compact` 归根作用域上的引擎（默认官方 `compaction-basic`），检查点卡片与基础超长工具结果截断仍由 dsh 宿主负责；dsh-dcp 额外提供重复调用与陈旧报错的零 LLM 表面剪枝。
 
 <div align="center">
   <h3>觉得有用？<a href="https://github.com/fan56/dsh-dcp/stargazers">给 dsh-dcp 一个 Star</a><br>在<a href="https://xhslink.cn/o/Qf1iWPJZiM">小红书</a>关注作者</h3>

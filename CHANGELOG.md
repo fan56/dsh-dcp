@@ -3,6 +3,28 @@
 All notable changes to dsh-dcp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.19.0] - 2026-12-24
+
+> **Upgrade note (from 0.17.x and earlier).** Bundle installs need no action — upgrading the package ships the new patch. Standalone setup installs (`npx dsh-dcp-setup`) must re-run the same setup command once: it migrates the setup-written `compaction-basic` entry from `disabled: true` to `config: { auto: false }` in place (dated backup first; only that one line changes; safe to repeat). Until you re-run it, the official engine stays disabled while dsh-dcp now lives in its isolated scope, so **`/compact` is unavailable** (startup logs a warning explaining what to do); dsh-dcp's automatic compaction and `/dcp compact` keep working. Hand-written `disabled: true` entries without the setup marker are not migrated — setup only warns.
+
+### Added
+- **Coexistence with the official compaction engine** — the package `cordis.patch.yml` (bundle) and `npx dsh-dcp-setup` (standalone) now keep the official `compaction-basic` entry loaded with `config: { auto: false }` (only its automatic compaction switched off) and insert a separate `id: dsh-dcp` entry. dsh-dcp registers the `compaction` service in an isolated scope (`ctx.isolate('compaction')`) and no longer takes the root service name.
+- **Yielding to other compaction engines** — the four automatic triggers (pressure, overflow recovery, round interval, model switch) check at fire time whether another non-official compaction engine is active; if so, dsh-dcp pauses its automatic compaction, unless that engine's own `config.auto` is explicitly `false`. The official engine is excluded from this check because it is meant to coexist. Manual `/dcp compact` keeps working while paused. Pause and resume each log one line, only when the state changes.
+- **Coexistence with other compaction engines (e.g. `dsh-live-compact`)** — whichever engine occupies the root scope owns `/compact`; the other engine decides whether to replace or disable the official engine (if it disables the official engine, `/compact` lands on it). Install order does not matter.
+- **`/dcp status` coexistence lines and `/api/dsh-dcp/stats` `coexist` field** — status now reports the mount location (isolated / root / replacement), automatic compaction state (on / paused with reason / off), the official engine's automatic-compaction state, and which engine owns `/compact`. The Web/Desktop stats endpoint gains a `coexist` object holding only booleans and enums (no other plugin names or paths).
+- **Bounded unload cleanup** — disabling or uninstalling the plugin aborts in-flight compactions, flushes the affected sessions once, and completes within about 2 seconds.
+
+### Changed
+- **Legacy replacement mounts still supported** — an old patch entry with `id: compaction-basic` whose `name` points at dsh-dcp still registers in the root scope when that scope is free (`/compact` runs dsh-dcp) and logs a startup warning with migration steps; when the root scope is occupied (including a provider still loading or unloading) it falls back to the isolated scope.
+- **Setup migration, removal and notes (`lib/setup.js`, `scripts/setup.mjs`)** — `npx dsh-dcp-setup` migrates an old setup-written block in place (dated backup, one line only, idempotent). `--remove` removes the whole setup block including the official auto-off entry, so the official engine returns to its defaults. `scripts/setup.mjs` now also prints attached notes (such as replacement-mount migration steps) when dsh-dcp is already mounted and nothing else is done; the leftover `compaction-basic` warning now refers to `config: { auto: false }`.
+- **Startup warnings** — one actionable warning when the official engine's automatic compaction is still on and both engines would auto-compact (suggest `config: { auto: false }`), and one when no compaction engine occupies the root scope so `/compact` is unavailable (suggest re-running setup or re-enabling the official engine).
+- **Documentation** — both READMEs, `docs/configuration.md` / `.en.md`, the bundled `dsh-dcp-config` skill, and the package detail docs (`detail/DETAIL.md` / `.zh.md`) describe coexistence, yielding, startup warnings and upgrades.
+
+### Fixed
+- **Replacement-mount detection** — a patch entry keeping `id: compaction-basic` whose `name` no longer resolves to the official package is recognized as a replacement mount (quotes, aliases, version suffixes and paths normalized).
+- **Own-provider matching by instance** — provider scanning identifies dsh-dcp's own provider by service instance as well as by fiber, so derived receivers keep recognizing themselves.
+- **Root scope held while loading counts as occupied** — isolation treats a root-scope provider that is still pending, loading or unloading as occupying the root scope, preventing a startup collision.
+
 ## [0.17.2] - 2026-12-23
 
 ### Fixed
