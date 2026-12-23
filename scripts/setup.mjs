@@ -37,7 +37,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { planPatch, planRemoval, hasEntry, isMounted, backupPath, findBundledProfiles, inspectBasicEntries } from '../lib/setup.js'
+import { planPatch, planRemoval, hasEntry, isMounted, backupPath, applyMigration, findBundledProfiles, inspectBasicEntries } from '../lib/setup.js'
 
 const PKG = '@aiwayds/dsh-dcp'
 const pkgRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -59,25 +59,6 @@ function parseArgs(argv) {
   const explicit = argv.find((a) => !a.startsWith('-'))
   if (explicit) return { target: path.resolve(explicit), kind: 'explicit', force, remove }
   return { target: path.join(home(), 'cordis.patch.yml'), kind: 'home', force, remove }
-}
-
-/** Write `content` to `file` atomically: same-directory temp file then rename. */
-function atomicWrite(file, content) {
-  const dir = path.dirname(file)
-  const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
-  let fd
-  try {
-    fd = fs.openSync(tmp, 'w')
-    fs.writeFileSync(fd, content)
-    fs.fsyncSync(fd)
-    fs.closeSync(fd)
-    fd = undefined
-    fs.renameSync(tmp, file)
-  } catch (error) {
-    if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* ignore */ } }
-    try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ }
-    throw error
-  }
 }
 
 /** Warn per residual compaction-basic entry shape after `--remove`. */
@@ -143,10 +124,8 @@ if (plan.action === 'skip') {
   process.exit(0)
 }
 if (plan.action === 'migrate') {
-  const backup = backupPath(target)
-  fs.copyFileSync(target, backup)
+  const { backup } = applyMigration(target, plan, { name: ENTRY })
   console.log(`backup: ${backup}`)
-  atomicWrite(target, plan.text)
   console.log(`migrated the official compaction-basic entry from disabled: true to config: { auto: false } in ${target}`)
   console.log('restart dsh, then run /dcp status to verify.')
   process.exit(0)
