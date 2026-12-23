@@ -9,5 +9,5 @@
     "noImplicitAny": true,
     "skipLibCheck": false
   },
-  "include": ["types/consumer.fixture.ts"]
+  "include": ["types/consumer.fixture.ts", "types/mode.consumer.fixture.ts"]
 }

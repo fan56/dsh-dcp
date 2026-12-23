@@ -379,7 +379,7 @@ test('client helpers: normalizeConfig, validateDraft, and diffOps', () => {
   assert.ok(badResult.errors.retainRatio.includes('strictly less'))
 })
 
-test('DcpConfigPage renders three tabs, all 21 fields without duplicates, and sections in order', () => {
+test('DcpConfigPage renders three tabs, all 22 fields without duplicates, and sections in order', () => {
   const { mod } = loadClientModule()
   const { DcpConfigPage, dictionaries } = mod.__test
   const t = (key) => dictionaries.zh[key] ?? key
@@ -414,7 +414,7 @@ test('DcpConfigPage renders three tabs, all 21 fields without duplicates, and se
     })
   })
   const expectedStrategy = [
-    'thresholdRatio', 'headroomTokens', 'retainRatio', 'retainTokens', 'roundInterval',
+    'mode', 'thresholdRatio', 'headroomTokens', 'retainRatio', 'retainTokens', 'roundInterval',
     'onModelSwitch', 'modelSwitchMinTokens', 'pruneBeforeCompact', 'dedup', 'purgeErrors',
     'purgeErrorTurns', 'language', 'tokenEstimate', 'notice',
   ]
@@ -424,12 +424,12 @@ test('DcpConfigPage renders three tabs, all 21 fields without duplicates, and se
   ]
   const byTab = { status: [], strategy: [], protect: [] }
   for (const row of fieldRows) byTab[row.tab].push(row.key)
-  assert.equal(fieldRows.length, 21)
+  assert.equal(fieldRows.length, 22)
   assert.deepEqual(byTab.status, [])
   assert.deepEqual(byTab.strategy, expectedStrategy)
   assert.deepEqual(byTab.protect, expectedProtect)
   const uniqueKeys = new Set(fieldRows.map((row) => row.key))
-  assert.equal(uniqueKeys.size, 21)
+  assert.equal(uniqueKeys.size, 22)
   assert.deepEqual([...uniqueKeys].sort(), [...expectedStrategy, ...expectedProtect].sort())
 
   const panel = mod.__test.DcpSidebarPanel({ ctx: null, t })
@@ -1606,7 +1606,7 @@ test('presets, reset defaults, and discard only edit the draft without calling m
     connection: null,
     state: {
       status: 'ready',
-      value: { thresholdRatio: 0.9, retainRatio: 0.5, roundInterval: 99, onModelSwitch: 'off', language: 'zh' },
+      value: { thresholdRatio: 0.9, retainRatio: 0.5, roundInterval: 99, onModelSwitch: 'off', language: 'zh', mode: 'manual' },
       revision: 3,
       writable: true,
     },
@@ -1631,6 +1631,7 @@ test('presets, reset defaults, and discard only edit the draft without calling m
     assert.equal(fieldInput(tree, 'thresholdRatio').props.value, threshold, `${preset} threshold`)
     assert.equal(fieldInput(tree, 'roundInterval').props.value, round, `${preset} roundInterval`)
     assert.equal(segButton(tree, 'language', 'zh').props['aria-pressed'], 'true', `${preset} keeps untouched language`)
+    assert.equal(segButton(tree, 'mode', 'auto').props['aria-pressed'], 'true', `${preset} resets mode to auto`)
     assert.ok(textOf(saveStatusNode(tree)).startsWith('有 '), `${preset} shows dirty hint`)
     assert.ok(byTestId(tree, 'dcp-discard'), `${preset} keeps draft discardable`)
     assert.equal(calls.length, 0, `${preset} must not call mutate`)
@@ -1641,6 +1642,7 @@ test('presets, reset defaults, and discard only edit the draft without calling m
   assert.equal(fieldInput(tree, 'thresholdRatio').props.value, '0.8')
   assert.equal(fieldInput(tree, 'roundInterval').props.value, '50')
   assert.equal(segButton(tree, 'language', 'en').props['aria-pressed'], 'true')
+  assert.equal(segButton(tree, 'mode', 'auto').props['aria-pressed'], 'true', 'reset defaults sets mode to auto')
   assert.ok(textOf(saveStatusNode(tree)).startsWith('有 '))
   assert.equal(calls.length, 0, 'reset defaults must not call mutate')
 
@@ -1650,6 +1652,7 @@ test('presets, reset defaults, and discard only edit the draft without calling m
   assert.equal(fieldInput(tree, 'roundInterval').props.value, '99')
   assert.equal(segButton(tree, 'onModelSwitch', 'off').props['aria-pressed'], 'true')
   assert.equal(segButton(tree, 'language', 'zh').props['aria-pressed'], 'true')
+  assert.equal(segButton(tree, 'mode', 'manual').props['aria-pressed'], 'true', 'discard restores mode from accepted state')
   assert.equal(textOf(saveStatusNode(tree)), '配置已同步，改动保存后立即生效。')
   assert.equal(byTestId(tree, 'dcp-discard'), undefined)
   assert.equal(calls.length, 0, 'discard must not call mutate')
@@ -1792,6 +1795,142 @@ test('onModelSwitch off disables modelSwitchMinTokens and purgeErrors off hides 
   purgeRow = findOne(tree, (n) => n.props && n.props['data-field-row'] === 'purgeErrorTurns')
   assert.equal(purgeRow.props.hidden, true)
   assert.equal(byTestId(tree, 'dcp-switch-purgeErrors').props['aria-checked'], false)
+})
+
+test('mode segmented field toggles the draft, shows labels, and saves without remount', async () => {
+  const { mod } = loadClientModule()
+  const { dictionaries } = mod.__test
+  assert.equal(dictionaries.zh.mode, '自动压缩模式 (mode)')
+  assert.equal(dictionaries.zh.modeHint, 'manual 关闭全部自动触发，只保留手动 /dcp compact；/compact 不受影响。')
+  assert.equal(dictionaries.en.mode, 'Automatic compaction mode (mode)')
+  assert.equal(dictionaries.en.modeHint, 'manual turns off every automatic trigger and keeps manual /dcp compact; /compact is unaffected.')
+
+  const calls = []
+  const { render } = mountPage({
+    connection: null,
+    state: { status: 'ready', value: { thresholdRatio: 0.7, language: 'zh' }, revision: 4, writable: true },
+    mutate: async (ops, revision) => {
+      calls.push({ ops, revision })
+      return true
+    },
+  })
+  let tree = render()
+  assert.equal(segButton(tree, 'mode', 'auto').props['aria-pressed'], 'true')
+  assert.equal(segButton(tree, 'mode', 'manual').props['aria-pressed'], 'false')
+  assert.equal(textOf(segButton(tree, 'mode', 'manual')), '手动 (manual)')
+  segButton(tree, 'mode', 'manual').props.onClick()
+  tree = render()
+  assert.equal(segButton(tree, 'mode', 'manual').props['aria-pressed'], 'true')
+  assert.equal(segButton(tree, 'mode', 'auto').props['aria-pressed'], 'false')
+  assert.ok(textOf(saveStatusNode(tree)).startsWith('有 1 项'))
+  byTestId(tree, 'dcp-save').props.onClick()
+  await flush()
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].ops, [{ op: 'set', path: ['mode'], value: 'manual' }])
+  assert.equal(calls[0].revision, 4)
+  tree = render()
+  assert.equal(saveStatusNode(tree).props['data-tone'], 'ok')
+  assert.equal(segButton(tree, 'mode', 'manual').props['aria-pressed'], 'true')
+})
+
+test('status tab renders the coexist runtime line for every auto state and hides it when absent', async () => {
+  const base = {
+    isolated: true,
+    replacementMount: false,
+    officialAuto: 'on',
+    compactEngine: 'official',
+    mount: 'isolated',
+  }
+  const cases = [
+    {
+      label: 'on',
+      coexist: { ...base, auto: 'on', pauseReason: null },
+      zh: '自动压缩：开',
+      en: 'auto: on',
+    },
+    {
+      label: 'paused other-engine',
+      coexist: { ...base, auto: 'paused', pauseReason: 'other-engine' },
+      zh: '自动压缩：暂停（另一个压缩引擎在运行）',
+      en: 'auto: paused (another compaction engine is active)',
+    },
+    {
+      label: 'paused other-engine-unreadable',
+      coexist: { ...base, auto: 'paused', pauseReason: 'other-engine-unreadable' },
+      zh: '自动压缩：暂停（读不到其他压缩引擎的状态）',
+      en: 'auto: paused (other compaction providers are unreadable)',
+    },
+    {
+      label: 'off',
+      coexist: { ...base, auto: 'off', pauseReason: 'manual' },
+      zh: '自动压缩：关',
+      en: 'auto: off',
+    },
+  ]
+  for (const { label, coexist, zh, en } of cases) {
+    for (const locale of ['zh', 'en']) {
+      const { connection, calls } = rpcController()
+      const { render } = mountPage({ connection, locale })
+      render()
+      calls[0].d.resolve({
+        ok: true,
+        value: {
+          stats: { compactions: 1, shadowedTokens: 2, prunedTools: 0, prunedTokens: 0, lastAt: null },
+          perSession: [],
+          coexist,
+        },
+      })
+      await calls[0].d.promise
+      const tree = render()
+      const row = findOne(tree, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-coexist-status'))
+      assert.ok(row, `${label}/${locale}: coexist line renders`)
+      assert.equal(row.props['data-coexist-auto'], coexist.auto)
+      assert.equal(textOf(row), locale === 'zh' ? zh : en)
+      assert.ok(!textOf(row).includes('/compact'), `${label}/${locale}: official /compact needs no owner note`)
+    }
+  }
+
+  for (const [compactEngine, zh, en] of [
+    ['mine', '/compact：dsh-dcp', '/compact: dsh-dcp'],
+    ['other', '/compact：其他压缩引擎', '/compact: another compaction engine'],
+    ['none', '/compact：不可用（根作用域没有压缩引擎）', '/compact: unavailable (no compaction engine at the root scope)'],
+  ]) {
+    for (const locale of ['zh', 'en']) {
+      const { connection, calls } = rpcController()
+      const { render } = mountPage({ connection, locale })
+      render()
+      calls[0].d.resolve({
+        ok: true,
+        value: {
+          stats: { compactions: 1, shadowedTokens: 2, prunedTools: 0, prunedTokens: 0, lastAt: null },
+          perSession: [],
+          coexist: { ...base, auto: 'on', pauseReason: null, compactEngine },
+        },
+      })
+      await calls[0].d.promise
+      const tree = render()
+      const row = findOne(tree, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-coexist-status'))
+      assert.equal(row.props['data-compact-engine'], compactEngine)
+      assert.ok(textOf(row).includes(`${locale === 'zh' ? '自动压缩：开' : 'auto: on'} · ${locale === 'zh' ? zh : en}`))
+    }
+  }
+
+  {
+    const { connection, calls } = rpcController()
+    const { render } = mountPage({ connection })
+    render()
+    calls[0].d.resolve({
+      ok: true,
+      value: {
+        stats: { compactions: 1, shadowedTokens: 2, prunedTools: 0, prunedTokens: 0, lastAt: null },
+        perSession: [],
+      },
+    })
+    await calls[0].d.promise
+    const tree = render()
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'ready'))
+    assert.equal(findOne(tree, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-coexist-status')), undefined)
+  }
 })
 
 test('new UI copy matches 03-IA design spec verbatim in zh and en', () => {

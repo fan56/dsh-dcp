@@ -24,7 +24,7 @@
 - **CJK-friendly.** User text, paths, commands and errors are kept verbatim, not re-transcribed into English; tokens are priced at real CJK density, so Chinese sessions are not starved of budget.
 - **Inherits all official safety.** Pressure triggers, retained tail, transaction locks and tool-pairing boundaries are dsh's own machinery, and the checkpoint format stays mutually compatible with the stock backend.
 - **Five automatic triggers.** Pressure, overflow recovery, round interval, model switch, manual — pressure/overflow are inherited; round interval and model switch are new in this plugin; subagent sessions count and fire independently.
-- **One `/dcp` command (English & Chinese).** Bare `/dcp` compacts now; supports `compact|压缩`, `prune|剪枝`, `context|上下文`, `status|状态`, `help|帮助`, and `set|设置 <key> <value>` (seventeen knobs, Chinese boolean aliases included). Replies in Chinese when `language: zh` or when a Chinese subcommand is used.
+- **One `/dcp` command (English & Chinese).** Bare `/dcp` compacts now; supports `compact|压缩`, `prune|剪枝`, `context|上下文`, `status|状态`, `help|帮助`, and `set|设置 <key> <value>` (eighteen knobs, including `mode`; Chinese boolean aliases included). Replies in Chinese when `language: zh` or when a Chinese subcommand is used.
 - **Web & Desktop config page (sidebar entry).** Configuration lives only under the left sidebar **DCP** / **DCP 压缩** entry (three tabs: Status / Compaction strategy / Protection & advanced); the Plugins → dsh-dcp page shows the plugin's package detail (documentation, version, source) with no configuration controls. View live stats, apply one-click presets, and edit trigger/pruning/density/protection settings with instant volatile hot-reload — no restart required.
 - **Zero-LLM pre-compaction pruning.** On pressure/overflow, duplicate tool outputs and stale verbose errors are pruned first (respecting `protectedTools` and `protectedFilePatterns`); if pressure drops below threshold, full summarization is skipped altogether.
 - **Ask the agent instead.** The bundled `dsh-dcp-config` skill loads automatically when you ask the agent to tune compaction, with an interactive tuning wizard.
@@ -85,7 +85,7 @@ Restart dsh after installing. dsh-dcp only affects profiles that mount it; unmou
 
 Both paths write the same shape: the stock `compaction-basic` stays loaded with `config: { auto: false }` (only its automatic compaction off, so `/compact` remains the official LLM summarizer), plus a separate `id: dsh-dcp` entry registering dsh-dcp in an isolated `compaction` scope without taking the root service name.
 
-**Upgrade note**: from 0.17.x and earlier, bundle installs get the new patch by upgrading the package — nothing to do. Standalone `npx dsh-dcp-setup` installs must **re-run the same setup command once**: it migrates the old block in place (dated backup, the rest of the file untouched; when the official entry already has a `config:` block, `auto: false` is merged into it; safe to repeat). Until you re-run it, the official engine stays disabled while dsh-dcp is already isolated, so `/compact` is unavailable (a startup warning explains what to do); dsh-dcp's automatic compaction and `/dcp compact` keep working. Hand-written `disabled: true` entries without the setup marker are not migrated automatically: setup explicitly warns that the entry is still disabled, that `/compact` is unavailable, and how to fix it by hand (replace `disabled: true` with `config: { auto: false }`) — it only auto-migrates blocks it wrote itself.
+**Upgrade note**: from 0.17.x and earlier there is **nothing to do**. On the first start after upgrading, if `/compact` being unavailable is caused by a mount block written by an older `npx dsh-dcp-setup` (a block carrying the setup marker whose official `compaction-basic` entry is `disabled: true`), this run keeps the pre-upgrade layout (registered on the root scope, `/compact` still works) while migrating that block in place in the background to `config: { auto: false }` (dated backup first, only the setup-written block is touched, atomic write) and logging one info line naming the migrated file; the next start enters the coexist layout automatically. Only the current profile's `cordis.patch.yml` and the home patch (`$DSH_HOME/cordis.patch.yml`) are checked; when both carry an old block both are migrated; when another compaction engine already holds the root scope dsh-dcp stays isolated but the file is still migrated. Hand-written `disabled: true` entries without the setup marker are not migrated — startup still logs a warning with the manual steps (change that entry to `config: { auto: false }`); a failed migration (read-only file, …) also logs a warning with the manual steps (change that entry to `config: { auto: false }`: edit the file directly, or rerun `npx dsh-dcp-setup` once it is writable); when the setup block migrated but another hand-written `disabled: true` entry remains, one info line says so and gives the manual change, and a real post-write verification failure restores the original file from the backup before warning; the plugin keeps working. Re-running `npx dsh-dcp-setup` still works, but is no longer required.
 
 ## Coexisting with other compaction engines
 
@@ -102,6 +102,35 @@ Both paths write the same shape: the stock `compaction-basic` stays loaded with 
 | `/compact` | root-scope engine — the official `compaction-basic` (LLM summary) by default; whichever engine replaced it otherwise |
 | `/dcp`, `/dcp compact` | dsh-dcp deterministic compaction (works while paused) |
 | Pressure / overflow recovery / round interval / model switch | dsh-dcp; paused while another non-official compaction engine is active |
+
+## Automatic compaction mode: auto / manual
+
+The `mode` config key (default `auto`) is the master gate for dsh-dcp's four automatic triggers (pressure, overflow recovery, round interval, model switch); it is volatile and hot-switchable:
+
+- **`auto`**: all four automatic triggers run as usual.
+- **`manual`**: all four automatic triggers are off; only manual `/dcp compact` remains (`/dcp prune` and `/dcp set` still work); `/compact` is unaffected (it belongs to the official engine). Entering `manual` (including a config that is already `manual` at startup) logs `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`; switching back to `auto` later logs `automatic compaction resumed`. The coexistence `coexist.pauseReason` reports `manual` when `manual` and another engine both hold (`manual` wins).
+- **Session switch**: `/dcp set mode manual` / `/dcp set mode auto` (also `手动` / `自动`, case-insensitive) changes this run only, without writing config, and that run value **survives saves of other config keys** (other `/dcp set` keys are reset by a later config save — existing behavior); the config line of `/dcp status` includes `mode=<current value>`, and `manual` shows `auto: off (mode: manual; /dcp compact still works)` (Chinese `自动压缩：关（mode: manual；/dcp compact 仍可用）`). `setMode()` accepts only lowercase `'auto'` / `'manual'`.
+- Similar in effect to the inherited base-class `auto: false`, except `mode` is volatile: saving it in the panel or calling `setMode` hot-switches without remounting the engine.
+- **How `setMode` persists**: by default it goes through the host `settings` path (bundle installs); on success the result and event carry `storage: 'settings'` and a `revision`. When the host's `settings.mutate` is unavailable or refuses the write (anything other than a revision conflict), dsh-dcp rewrites the `mode:` line under the `config:` of its own entry in the patch file directly (leaving one rolling backup `cordis.patch.yml.bak.dsh-dcp`, overwritten each time); the result and event carry `storage: 'file'` and no `revision`. The change takes effect immediately for this run, and from the file on the next start. After a file-fallback write, the host's settings panel still shows the old value until the next start (`getMode()` and `/dcp status` show the new value). Entries written by `npx dsh-dcp-setup` use an absolute entry path, which the host refuses to write, so setup installs (home patch or `--profile`) always take the file fallback. If the entry's `config` is flow-style, the entry appears more than once, or the entry cannot be found, nothing can be written: `persisted: false, reason: 'not-writable'` (`persist: 'required'` throws) and no file is touched. See [docs/mode-interface.en.md](docs/mode-interface.en.md).
+
+## For plugin authors: the `dshDcp` service
+
+dsh-dcp exposes a switch interface on the entry ctx so other plugins can read and switch `mode`:
+
+```js
+// Do not fetch ctx.get('dshDcp') once in your load function and hold it
+// (dsh-dcp may not be loaded yet); use dependency injection, or fetch
+// ctx.get('dshDcp') lazily at each use.
+ctx.inject(['dshDcp'], (ctx) => {
+  const dsh = ctx.dshDcp
+  const mode = dsh.getMode() // 'auto' | 'manual'
+  // await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision?, storage? }
+})
+```
+
+- Service shape: `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; `setMode` calls on one engine are serialized (the last call wins) and never remount the engine; invalid options/mode throw `invalid-options` / `invalid-mode`; `not-loaded` is thrown only when the engine was already unloaded when the call started (including a queued call that had not started yet) (do not swallow it; an unload mid-save after a successful write still returns the result, including `storage` and `revision`, and emits no event); log the result according to `persisted` / `storage` and restore in the `ctx.effect` cleanup.
+- Event `dsh-dcp/mode` (`(mode, previous, { persisted, reason?, storage? })`, `reason` present only when not persisted, `storage` present only when persisted); error codes `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`; import constants and types from `@aiwayds/dsh-dcp/mode`.
+- Full contract, options, error codes, examples and known limitations: [docs/mode-interface.en.md](docs/mode-interface.en.md).
 
 ## Turn it on
 
@@ -132,6 +161,7 @@ const text = summary[0].text
 ## More details
 
 - **Full config table, `/dcp` command reference, trigger mechanics, uninstall and known boundaries** — [English](docs/configuration.en.md) · [简体中文](docs/configuration.md)
+- **The `dshDcp` service for plugin authors and the `@aiwayds/dsh-dcp/mode` export** — [English](docs/mode-interface.en.md) · [简体中文](docs/mode-interface.md)
 - **No semantic summarization**: dsh-dcp preserves facts that appeared; it does not "understand" code. For deep semantic checkpoints, keep the stock `compaction-basic`. `/compact` goes to the engine in the root scope (the official `compaction-basic` by default), and checkpoint cards and basic size-based tool-result truncation remain host-owned; dsh-dcp adds zero-LLM duplicate and stale-error surface pruning.
 
 <div align="center">

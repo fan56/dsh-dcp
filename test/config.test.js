@@ -75,7 +75,7 @@ test('resolveDcpConfig defaults roundInterval and notice to off, and validates b
 
 test('runtime settable keys are a closed documented set', () => {
   assert.deepEqual(Object.keys(RUNTIME_SETTABLE).sort(), [
-    'dedup', 'headroomTokens', 'language', 'maxItemChars', 'maxItems', 'maxSummaryTokens', 'modelSwitchMinTokens', 'notice', 'onModelSwitch', 'pruneBeforeCompact', 'purgeErrorTurns', 'purgeErrors', 'retainRatio', 'retainTokens', 'roundInterval', 'thresholdRatio', 'tokenEstimate',
+    'dedup', 'headroomTokens', 'language', 'maxItemChars', 'maxItems', 'maxSummaryTokens', 'mode', 'modelSwitchMinTokens', 'notice', 'onModelSwitch', 'pruneBeforeCompact', 'purgeErrorTurns', 'purgeErrors', 'retainRatio', 'retainTokens', 'roundInterval', 'thresholdRatio', 'tokenEstimate',
   ])
 })
 

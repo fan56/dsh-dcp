@@ -22,7 +22,7 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 ```
 
 - **Bundle path** (`dsh plugin add @aiwayds/dsh-dcp`, or listing it under the profile's `bundles`) applies the package's `cordis.patch.yml` automatically: the stock `compaction-basic` stays loaded with `config: { auto: false }` (only its automatic compaction off), plus a separate `id: dsh-dcp` item mounting dsh-dcp in an isolated `compaction` scope.
-- **Setup-script path** (`npx dsh-dcp-setup`) appends the same mount block (official auto-off entry + `thresholdRatio: 0.7`, `language: zh`, see `mountBlock()` in `lib/setup.js`) with a date-stamped backup, append-only and idempotent; an old setup block's `disabled: true` is migrated in place when the command is re-run, merging `auto: false` into an existing `config:` block when the official entry already has one; inline `config`, an empty `config:` or an existing `auto` are left untouched with manual instructions (see "Upgrading and migrating").
+- **Setup-script path** (`npx dsh-dcp-setup`) appends the same mount block (official auto-off entry + `thresholdRatio: 0.7`, `language: zh`, see `mountBlock()` in `lib/setup.js`) with a date-stamped backup, append-only and idempotent; an old setup block's `disabled: true` is migrated in place automatically on the first start after upgrading (re-running the same setup command also works), merging `auto: false` into an existing `config:` block when the official entry already has one; inline `config`, an empty `config:` or an existing `auto` are left untouched with manual instructions (see "Upgrading and migrating").
 - **Default semantics**: `thresholdRatio: 0.7` and `language: zh` are what the **mount block writes**, not the package defaults — with no `config:` block, the package default for `language` is `en` (the `DEFAULTS` table in `lib/config.js`), and `thresholdRatio` falls back to the upstream `compaction-basic` default (0.8). Hand-written mounts need an explicit `language: zh` for Chinese summaries.
 - Unknown keys fail fast (`DcpConfig: unknown key "..."`) — typos never hide behind defaults.
 
@@ -47,6 +47,7 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 | `notice` | `false` | Append a one-line compaction notice to the session (~15–25 tokens of context per row, off by default). `/dcp set notice on` for the session, `notice: true` for persistent |
 | `onModelSwitch` | `notice` | After a model switch: `notice` suggests `/dcp compact`; `auto` compacts at the next idle boundary (requires the upstream master switch `auto` on, otherwise degrades to `notice`); `off` disables |
 | `modelSwitchMinTokens` | `32768` | Minimum priced context size (measured by the host tokenMeter) for a model switch to fire; `0` disables the gate |
+| `mode` | `auto` | Master gate for automatic compaction, `volatile` and hot-switchable: `manual` turns off all four automatic triggers (pressure, overflow recovery, round interval, model switch) and keeps only manual `/dcp compact`; `/compact` is unaffected. Similar in effect to the inherited base-class `auto: false`, but `mode` needs no remount. `/dcp set mode` changes this run only (and survives saves of other keys); the `/dcp status` config line includes `mode=<current value>` |
 
 ### Keys forwarded to the upstream compaction-basic engine
 
@@ -68,13 +69,13 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 | `/dcp` | Compact now (zero LLM); same as `/dcp compact` / `/dcp 压缩` |
 | `/dcp prune` / `/dcp 剪枝` | Prune duplicate tool results and stale verbose errors in place (zero LLM) |
 | `/dcp context` / `/dcp 上下文` | Show live token breakdown, round count, and reclaimable prune savings |
-| `/dcp status` / `/dcp 状态` | Status block: mount location and coexistence state (auto on / paused with reason / off, official engine auto state, who owns `/compact`), current config, compaction/prune counts, tokens saved, per-session overview |
+| `/dcp status` / `/dcp 状态` | Status block: mount location and coexistence state (auto on / paused with reason / off, official engine auto state, who owns `/compact`), current config (the config line includes `mode=<current value>`), compaction/prune counts, tokens saved, per-session overview. In `mode: manual` the auto line reads `auto: off (mode: manual; /dcp compact still works)` |
 | `/dcp help` / `/dcp 帮助`, `--help`, `-h` | Print the command grammar |
-| `/dcp set <key> <value>` / `/dcp 设置 <key> <value>` | Tune a knob for this session, with a persist hint |
+| `/dcp set <key> <value>` / `/dcp 设置 <key> <value>` | Tune a knob for this session, with a persist hint; `mode` accepts `auto` / `manual` (also `自动` / `手动`, case-insensitive) |
 
 > **Behavior change in 0.11.0**: the bare `/dcp` now compacts instead of showing status; the status output moved to `/dcp status`.
 
-**The seventeen keys `/dcp set` accepts**: `dedup`, `purgeErrors`, `pruneBeforeCompact`, `purgeErrorTurns`, `maxItems`, `maxItemChars`, `maxSummaryTokens`, `language`, `tokenEstimate`, `thresholdRatio`, `headroomTokens`, `retainRatio`, `retainTokens`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`. Booleans take `on/off/true/false` (and `开/关/开启/关闭/是/否`); `thresholdRatio` must be in (0, 1] and above `retainRatio`; numeric keys are validated as positive/non-negative integers. Output switches to Chinese when `language: zh` or a Chinese subcommand is invoked. Unknown keys and invalid values return an explanatory error and change nothing.
+**The eighteen keys `/dcp set` accepts**: `dedup`, `purgeErrors`, `pruneBeforeCompact`, `purgeErrorTurns`, `maxItems`, `maxItemChars`, `maxSummaryTokens`, `language`, `tokenEstimate`, `thresholdRatio`, `headroomTokens`, `retainRatio`, `retainTokens`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`, `mode` (`auto` / `manual`, also `自动` / `手动`, case-insensitive; changes current session memory only, and that run value survives saves of other keys). Booleans take `on/off/true/false` (and `开/关/开启/关闭/是/否`); `thresholdRatio` must be in (0, 1] and above `retainRatio`; numeric keys are validated as positive/non-negative integers. Output switches to Chinese when `language: zh` or a Chinese subcommand is invoked. Unknown keys and invalid values return an explanatory error and change nothing.
 
 **Typical output**:
 
@@ -83,8 +84,8 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 Compacted 42 history items (~613 tokens) deterministically — no LLM call used.
 
 > /dcp status
-dsh-dcp 0.19.0 — deterministic compaction backend (zero LLM summarization calls)
-config: dedup=true purgeErrors=true maxItems=10 maxItemChars=200 maxSummaryTokens=2048 language=zh tokenEstimate=cjk protectedTools=[write, edit, apply_patch] thresholdRatio=0.7 roundInterval=50 notice=false onModelSwitch=notice minTokens=32768
+dsh-dcp 0.20.0 — deterministic compaction backend (zero LLM summarization calls)
+config: dedup=true purgeErrors=true maxItems=10 maxItemChars=200 maxSummaryTokens=2048 language=zh tokenEstimate=cjk protectedTools=[write, edit, apply_patch] thresholdRatio=0.7 roundInterval=50 notice=false onModelSwitch=notice minTokens=32768 mode=auto
 stats: 2 compactions, ~666 tokens shadowed, 2 LLM summary calls avoided
 per-session: session-1 (2 compactions, ~666 tokens)
 last compaction: 2026/12/22 10:00:00
@@ -92,6 +93,7 @@ last compaction: 2026/12/22 10:00:00
 
 - `/dcp compact` prints `No compactable history yet.` when there is nothing to shadow; failures return one of six fixed texts (`busy` / `cancelled` / `changed` / `summary` / `commit` / `persistence`) and leave the conversation unchanged.
 - A successful `/dcp set` prints a persist hint: write the same key/value into the `config:` section of the dsh-dcp mount in `~/.dsh/cordis.patch.yml`.
+- `/dcp set mode manual|auto` (also `手动` / `自动`, case-insensitive) changes current session memory only and writes no config, and that run value **survives saves of other keys** (unlike the other `/dcp set` keys, whose in-session changes are reset by a later config save); the `/dcp status` config line includes `mode=<current value>`, and `manual` also shows `auto: off (mode: manual; /dcp compact still works)`. To persist, use the Web/Desktop panel, the plugin interface `dshDcp.setMode`, or `mode` in the mount block's `config:`.
 - The `status` per-session overview lists every session that has compacted (subagents included, counted independently); disposed sessions drop out automatically, the line is capped at the first 10 sessions with `+N more` for the rest.
 - `status` also carries the coexistence lines: mount location (isolated / root / replacement), dsh-dcp automatic-compaction state (on / paused with reason / off), the official engine's automatic-compaction state, and who owns `/compact` (dsh-dcp / official / other / none).
 
@@ -104,6 +106,8 @@ last compaction: 2026/12/22 10:00:00
 | Round interval | every `roundInterval` accumulated assistant messages (one = one LLM roundtrip; each tool-iteration response counts) | fires at the first idle boundary after the count is reached (below the pressure threshold too); `busy`/`cancelled` keep the accumulation for the next boundary; `0` disables; requires the upstream master switch `auto` on |
 | Model switch | the session's effective provider/model route changes | folds the per-request `request/context` routing snapshot, covering every entry point — TUI `/model`, web clients, changed default-model settings; the first observed request only seeds the baseline |
 | Manual | `/dcp`, `/dcp compact`; `/compact` goes to the root-scope engine | `/dcp` and `/dcp compact` anytime (also while paused); `/compact` defaults to the official engine (LLM summary) |
+
+- **`mode: manual`** turns off the four automatic triggers in the table above (pressure, overflow recovery, round interval, model switch) and keeps only manual commands; `/compact` is unaffected (it goes to the root-scope engine). See the `mode` config key.
 
 **Two gates on model switch** (both `notice` and `auto` must pass):
 
@@ -148,6 +152,23 @@ Removing the package without the reverse step leaves the mount pointing at the v
 
 The package registers the `dsh-dcp-config` skill (`skills/dsh-dcp-config/SKILL.md`, served via `ctx.skills.registerProvider`): compaction, `/dcp` and tuning questions load the guide automatically, with an `ask_user_question` tuning wizard and the persistent `config:` recipe.
 
+## Interface for plugin authors
+
+Other plugins read and switch `mode` through the entry ctx service `dshDcp`. Do not fetch `ctx.get('dshDcp')` once synchronously in your load function and hold it (dsh-dcp may not be loaded yet, so it is `undefined`): use dependency injection, or fetch it lazily at use:
+
+```js
+ctx.inject(['dshDcp'], (ctx) => {
+  const dsh = ctx.dshDcp
+  const mode = dsh.getMode() // 'auto' | 'manual'
+  // await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+})
+```
+
+- Service shape: `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; `setMode` updates memory first, then writes config, returning `persisted` / `reason` / `storage` / `revision`; calls on one engine are serialized (the last call wins) and never remount the engine; `setMode` accepts only lowercase `'auto'` / `'manual'`, invalid `options` throw `invalid-options`; when the engine is unloaded mid-save, a write that succeeded still returns its result (including `storage` and `revision`) without emitting an event, a failed write follows the existing failure rules (no rollback), and `not-loaded` is thrown only when the engine is already unloaded at the start of the call (including queued calls that have not begun executing) (do not swallow it).
+- On success the result's `storage` is `'settings'` (written through host `settings`, with `revision`) or `'file'` (the host is unavailable or refused the write, so the `mode:` line under the entry's `config:` is rewritten in the patch file; no `revision`; a rolling backup `cordis.patch.yml.bak.dsh-dcp` is left first; entries written by `npx dsh-dcp-setup` use an absolute path, which the host refuses, so setup installs — home patch or `--profile` — always take the file fallback; after a file-fallback write, the host's settings panel still shows the old value until the next start, while `getMode()` and `/dcp status` show the new value). A flow-style `config`, a duplicated entry or a missing entry returns `persisted: false, reason: 'not-writable'` without touching any file.
+- Event `dsh-dcp/mode` (`(mode, previous, { persisted, reason?, storage? })`, `reason` present only when not persisted, `storage` present only when persisted); error codes `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`; import constants and types from `@aiwayds/dsh-dcp/mode`.
+- Full contract, options, error codes, examples and limitations: [mode-interface.en.md](mode-interface.en.md).
+
 ## Development
 
 ```bash
@@ -182,15 +203,16 @@ Node requirement: `^24.22.3 || >=26.13.1` (the `engines` field in `package.json`
 Startup logs may carry the following warnings, each with actionable steps:
 
 - **The official engine's automatic compaction is still on** (both engines would auto-compact) → add `config: { auto: false }` to the `compaction-basic` entry, keeping only its manual `/compact`.
-- **No compaction engine occupies the root scope and `/compact` is unavailable** → re-run `npx dsh-dcp-setup` (or re-enable the official engine) so the root scope has an engine again.
+- **No compaction engine occupies the root scope and `/compact` is unavailable** (only for hand-written blocks or a failed automatic migration; old setup blocks are migrated automatically on the first start after upgrading) → change that `compaction-basic` entry to `config: { auto: false }` by hand (remove `disabled: true`), or delete the hand-written line and re-run `npx dsh-dcp-setup` once.
 - **Replacement mount detected (engine fallback, only when the entry is already materialized)** → follow the warning: change the `compaction-basic` entry's `name` back to `'@deepseek-ai/dsh-compaction-basic'`, add `config: { auto: false }`, add a separate `- insert:` item mounting `id: dsh-dcp` / `name: '@aiwayds/dsh-dcp'`, and restart dsh. Note the current host skips such a row at the patch layer (log `patch: name mismatch for "compaction-basic" ... skipping`): dsh-dcp is not loaded, `/dcp` does not exist, and this engine warning never fires — apply the manual fix above.
 - **Yield pause** → the log `dsh-dcp: automatic compaction paused — another compaction engine is active (...); /dcp compact still works` means another non-official compaction engine is running and dsh-dcp paused its automatic compaction; resuming logs `dsh-dcp: automatic compaction resumed`.
 
 ## Upgrading and migrating
 
-From 0.17.x and earlier:
+From 0.17.x and earlier there is **nothing to do**:
 
-- **Bundle path**: upgrading the package ships the new patch — nothing to do.
-- **Standalone `npx dsh-dcp-setup`**: re-run the same setup command once; it migrates the setup-written `compaction-basic` entry's `disabled: true` to `config: { auto: false }` in place; when the official entry already has a block-form `config:`, `auto: false` is merged into it (as the first sub-key, the user's keys preserved; the migration write is atomic via a same-directory temp file and rename). Inline `config: { ... }`, an empty `config:` or a `config:` that already sets `auto` are left untouched with manual instructions (remove `disabled: true` and add `auto: false` under `config`, or set the existing `auto` to `false`). Dated backup first (second precision, `-1`, `-2`… on collision), the rest of the file untouched, safe to repeat. **Before you re-run it**: the official engine stays disabled while dsh-dcp is already in its isolated scope, so `/compact` is unavailable (a startup warning explains what to do); dsh-dcp's automatic compaction and `/dcp compact` keep working.
-- **Hand-written `disabled: true`** (no setup marker) is not migrated automatically: setup only auto-migrates blocks it wrote itself; when dsh-dcp is mounted but a `compaction-basic` entry is still disabled, setup prints a WARN with that entry's line, that `/compact` is unavailable, and the manual fix (replace `disabled: true` with `config: { auto: false }`, then restart dsh). (When the patch file already has a `compaction-basic` entry, setup also prints a shape-aware WARN.)
+- **Automatic migration on first start**: if `/compact` being unavailable is caused by a mount block written by an older `npx dsh-dcp-setup` (a block carrying the setup marker whose official `compaction-basic` entry is `disabled: true`), the first start after upgrading keeps the pre-upgrade layout (registered on the root scope, `/compact` still works) while migrating the setup-written `compaction-basic` entry's `disabled: true` to `config: { auto: false }` in place in the background, logging one info line naming the migrated file; the next start enters the coexist layout automatically. When the official entry already has a block-form `config:`, `auto: false` is merged into it (as the first sub-key, the user's keys preserved); inline `config: { ... }`, an empty `config:` or a `config:` that already sets `auto` are not changed automatically (the startup warning still gives the manual steps: remove `disabled: true` and add `auto: false` under `config`, or set the existing `auto` to `false`). Dated backup first (second precision, `-1`, `-2`… on collision), only the block setup wrote itself is changed, the rest of the file is untouched, and the write is atomic via a same-directory temp file and rename. When the setup block migrated but another hand-written `disabled: true` entry remains elsewhere in the file, one info line says the setup block was migrated and that the hand-written entry still needs the manual `config: { auto: false }` change; a real post-write verification failure (re-read fails, unparsable, the setup block is still in the old shape) restores the original file from the backup before warning with the manual steps.
+- **Only two files are checked**: the current profile's `cordis.patch.yml` and the home patch (`$DSH_HOME/cordis.patch.yml`); when both carry an old block both are migrated, other profiles' patches are never touched. When another compaction engine already holds the root scope dsh-dcp stays isolated but the file is still migrated; one file failing (read-only, …) does not stop the other — the failed file gets a warning plus the manual steps, and the plugin keeps working.
+- **Re-running `npx dsh-dcp-setup` still works** (same behavior: idempotent, dated backup, append-only), but is no longer a required upgrade step.
+- **Hand-written `disabled: true`** (no setup marker) is not migrated automatically: startup still logs one warning naming `/compact` as unavailable and the manual fix (change that entry to `config: { auto: false }`, removing `disabled: true`; or delete the hand-written line and re-run `npx dsh-dcp-setup`). A failed migration logs the same warning and manual steps.
 - **Replacement mounts** are not accepted by the patch layer on the current host: when a patch entry has `id: compaction-basic` but its `name` points at dsh-dcp, the current host (verified 0.3.0-rc.1; rc.4 not verified) skips the row with the log `patch: name mismatch for "compaction-basic" (expected "@deepseek-ai/dsh-compaction-basic", got "..."), skipping` — the official engine stays enabled, dsh-dcp is not loaded, `/dcp` does not exist. Apply the manual fix (official `name` + `config: { auto: false }`, plus a `- insert:` mounting `id: dsh-dcp` / `name: '@aiwayds/dsh-dcp'`) and restart. Already-materialized replacement entries are handled by the engine fallback (root registration + migration warning); not a supported install shape.

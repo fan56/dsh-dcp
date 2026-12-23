@@ -11,7 +11,8 @@ Deterministic context-compaction backend for dsh (DeepSeek Harness): compaction 
 - **CJK-friendly.** User text, paths, commands and errors are kept verbatim; tokens are priced at real CJK density (~2 chars/token) instead of the host's flat 4.
 - **Inherits all official safety.** Pressure triggers, retained tail, transaction locks, tool-pairing — dsh's own machinery; the checkpoint format stays compatible with the stock backend.
 - **Five triggers.** Pressure, overflow recovery, round interval (every 50 assistant messages by default), model switch, manual — all automatic ones also count and fire per subagent session.
-- **One `/dcp` command.** Bare `/dcp` compacts now; `/dcp status` shows config, stats and tokens saved; `/dcp set` tunes twelve knobs for the session.
+- **One `/dcp` command.** Bare `/dcp` compacts now; `/dcp status` shows config, stats and tokens saved; `/dcp set` tunes eighteen knobs for the session.
+- **Automatic compaction mode.** `mode` = `auto` / `manual` (volatile, hot-switchable): `manual` turns off all four automatic triggers while manual `/dcp compact` still works; `/compact` is unaffected.
 - **Ask the agent.** The bundled `dsh-dcp-config` skill loads an interactive tuning wizard when you ask the agent to tune compaction.
 
 ## What a checkpoint looks like

@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
       notice: false,
       onModelSwitch: 'notice',
       modelSwitchMinTokens: 32768,
+      mode: 'auto',
     })
 
     const PRESETS = Object.freeze({
@@ -75,6 +76,7 @@ window.__ModuleLoader__.load({
         onModelSwitch: 'notice',
         modelSwitchMinTokens: 32768,
         notice: false,
+        mode: 'auto',
       }),
       aggressive: Object.freeze({
         thresholdRatio: 0.55,
@@ -90,6 +92,7 @@ window.__ModuleLoader__.load({
         onModelSwitch: 'auto',
         modelSwitchMinTokens: 16384,
         notice: false,
+        mode: 'auto',
       }),
       conservative: Object.freeze({
         thresholdRatio: 0.85,
@@ -105,12 +108,13 @@ window.__ModuleLoader__.load({
         onModelSwitch: 'notice',
         modelSwitchMinTokens: 65536,
         notice: true,
+        mode: 'auto',
       }),
     })
 
     const ARRAY_KEYS = new Set(['protectedTools', 'protectedFilePatterns'])
     const BOOLEAN_KEYS = new Set(['dedup', 'purgeErrors', 'pruneBeforeCompact', 'notice'])
-    const ENUM_KEYS = new Set(['language', 'tokenEstimate', 'onModelSwitch'])
+    const ENUM_KEYS = new Set(['language', 'tokenEstimate', 'onModelSwitch', 'mode'])
     const NUMBER_KEYS = [
       'thresholdRatio',
       'headroomTokens',
@@ -150,6 +154,17 @@ window.__ModuleLoader__.load({
         presetConservativeHint: '阈值 85% · 关闭轮数 · 更多细节',
         sectionTriggers: '触发策略',
         sectionTriggersDesc: '控制压力触发、保留尾巴、轮数触发以及切换模型时的行为。',
+        mode: '自动压缩模式 (mode)',
+        modeHint: 'manual 关闭全部自动触发，只保留手动 /dcp compact；/compact 不受影响。',
+        modeAuto: '自动 (auto)',
+        modeManual: '手动 (manual)',
+        coexistAutoOn: '自动压缩：开',
+        coexistAutoPausedEngine: '自动压缩：暂停（另一个压缩引擎在运行）',
+        coexistAutoPausedUnreadable: '自动压缩：暂停（读不到其他压缩引擎的状态）',
+        coexistAutoOff: '自动压缩：关',
+        coexistCompactMine: '/compact：dsh-dcp',
+        coexistCompactOther: '/compact：其他压缩引擎',
+        coexistCompactNone: '/compact：不可用（根作用域没有压缩引擎）',
         thresholdRatio: '压力触发阈值 (thresholdRatio)',
         thresholdRatioHint: '上下文占用达到此比例时触发压缩（0.05 – 1.0）。中文场景推荐 0.7。',
         headroomTokens: '压力预算余量 (headroomTokens)',
@@ -267,6 +282,17 @@ window.__ModuleLoader__.load({
         presetConservativeHint: '85% threshold · no round trigger · richer detail',
         sectionTriggers: 'Triggers',
         sectionTriggersDesc: 'Control pressure threshold, retained tail, round interval, and model-switch behavior.',
+        mode: 'Automatic compaction mode (mode)',
+        modeHint: 'manual turns off every automatic trigger and keeps manual /dcp compact; /compact is unaffected.',
+        modeAuto: 'Auto (auto)',
+        modeManual: 'Manual (manual)',
+        coexistAutoOn: 'auto: on',
+        coexistAutoPausedEngine: 'auto: paused (another compaction engine is active)',
+        coexistAutoPausedUnreadable: 'auto: paused (other compaction providers are unreadable)',
+        coexistAutoOff: 'auto: off',
+        coexistCompactMine: '/compact: dsh-dcp',
+        coexistCompactOther: '/compact: another compaction engine',
+        coexistCompactNone: '/compact: unavailable (no compaction engine at the root scope)',
         thresholdRatio: 'Pressure threshold (thresholdRatio)',
         thresholdRatioHint: 'Fraction of context window that triggers compaction (0.05 – 1.0). 0.7 works well for CJK.',
         headroomTokens: 'Pressure headroom (headroomTokens)',
@@ -1370,6 +1396,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         modelSwitchMinTokens: typeof src.modelSwitchMinTokens === 'number' && Number.isInteger(src.modelSwitchMinTokens) && src.modelSwitchMinTokens >= 0
           ? src.modelSwitchMinTokens
           : DEFAULTS.modelSwitchMinTokens,
+        mode: src.mode === 'manual' || src.mode === 'auto' ? src.mode : DEFAULTS.mode,
       }
     }
 
@@ -2138,6 +2165,27 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       const perSession = stats && stats.value && Array.isArray(stats.value.perSession)
         ? stats.value.perSession
         : []
+      const coexist = stats && stats.value && stats.value.coexist &&
+        typeof stats.value.coexist === 'object' && !Array.isArray(stats.value.coexist)
+        ? stats.value.coexist
+        : null
+      let coexistCopy = ''
+      if (coexist) {
+        if (coexist.auto === 'on') coexistCopy = tr('coexistAutoOn')
+        else if (coexist.auto === 'paused') {
+          coexistCopy = coexist.pauseReason === 'other-engine'
+            ? tr('coexistAutoPausedEngine')
+            : tr('coexistAutoPausedUnreadable')
+        } else if (coexist.auto === 'off') coexistCopy = tr('coexistAutoOff')
+        const ownerKey = coexist.compactEngine === 'mine'
+          ? 'coexistCompactMine'
+          : coexist.compactEngine === 'other'
+            ? 'coexistCompactOther'
+            : coexist.compactEngine === 'none'
+              ? 'coexistCompactNone'
+              : null
+        if (coexistCopy && ownerKey) coexistCopy = `${coexistCopy} · ${tr(ownerKey)}`
+      }
       const statsErrorMsg = stats && stats.error ? stats.error : ''
       const errorText = formatTemplate(tr('statsLoadFailed'), { msg: statsErrorMsg || tr('statsUnknownError') })
       const showTopRefresh = statsStatus === 'ready' || statsStatus === 'loading'
@@ -2226,6 +2274,13 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
               metricCard('statsShadowed', formatNumber(statsData.shadowedTokens)),
               metricCard('statsPruned', `${formatNumber(statsData.prunedTools)} / ${formatNumber(statsData.prunedTokens)}`),
             ),
+            coexistCopy
+              ? h('p', {
+                className: 'dsh-dcp-hint dsh-dcp-coexist-status',
+                'data-coexist-auto': coexist.auto,
+                'data-compact-engine': coexist.compactEngine,
+              }, coexistCopy)
+              : null,
             h('section', { className: 'dsh-dcp-card' },
               h('div', { className: 'dsh-dcp-card-head' },
                 h('h2', { className: 'dsh-dcp-card-title' }, tr('statsSessions')),
@@ -2312,6 +2367,10 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         ),
         h('p', { className: 'dsh-dcp-card-desc' }, tr('sectionTriggersDesc')),
         h('div', { className: 'dsh-dcp-field-list' },
+          segField('mode', 'mode', 'modeHint', [
+            { value: 'auto', labelKey: 'modeAuto' },
+            { value: 'manual', labelKey: 'modeManual' },
+          ]),
           numberField('thresholdRatio', 'thresholdRatio', 'thresholdRatioHint', { ratio: true, min: 0.05, max: 1, step: 0.05 }),
           numberField('headroomTokens', 'headroomTokens', 'headroomTokensHint', { min: 0, step: 1024 }),
           numberField('retainRatio', 'retainRatio', 'retainRatioHint', { min: 0, max: 0.95, step: 0.01 }),

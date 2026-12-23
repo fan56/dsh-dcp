@@ -191,7 +191,7 @@ test('coexistStatus reports mount modes, auto off and a conservative scan failur
     isolated: true,
     replacementMount: false,
     auto: 'off',
-    pauseReason: null,
+    pauseReason: 'auto-off',
     officialAuto: 'off',
     compactEngine: 'official',
     mount: 'isolated',

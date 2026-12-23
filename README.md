@@ -24,7 +24,7 @@
 - **中文友好。** 用户原话、路径、命令、报错逐字保留，不转写英文；token 按 CJK 真实密度计价，中文会话不会被预算饿死。
 - **继承官方全部安全机制。** 压力触发、保留尾巴、事务锁、tool-pairing 边界都是 dsh 官方实现，检查点格式与官方互相兼容。
 - **五种触发全自动。** 压力、溢出恢复、轮数、模型切换、手动——压力/溢出继承官方，轮数与模型切换是本插件新增，subagent 会话独立计数、独立触发。
-- **一个 `/dcp` 命令（中英双语）。** 裸 `/dcp` 立即压缩，支持 `compact|压缩`、`prune|剪枝`、`context|上下文`、`status|状态`、`help|帮助`、`set|设置 <键> <值>`（十七个可调键，布尔值支持 `开/关/开启/关闭/是/否`），`language: zh` 或输入中文子命令时输出中文。
+- **一个 `/dcp` 命令（中英双语）。** 裸 `/dcp` 立即压缩，支持 `compact|压缩`、`prune|剪枝`、`context|上下文`、`status|状态`、`help|帮助`、`set|设置 <键> <值>`（十八个可调键，含 `mode`；布尔值支持 `开/关/开启/关闭/是/否`），`language: zh` 或输入中文子命令时输出中文。
 - **Web / Desktop 可视化配置页（左侧栏直达）。** 配置只在左侧导航栏 **DCP 压缩** 入口提供（三个分页：状态 / 压缩策略 / 保护与高级）；Plugins → dsh-dcp 页面显示的是插件的包详情（说明文档、版本、来源），没有配置项。可实时查看压缩/剪枝统计、套用快捷预设、编辑触发/剪枝/密度/保护规则，所有可调键均为 `volatile`，保存即热生效，无需重启。
 - **零 LLM 表面剪枝优先。** 压力或溢出触发时先就地剪掉重复输出和陈旧长报错（遵循 `protectedTools` 与 `protectedFilePatterns` 保护），若压力回到阈值以下直接跳过摘要。
 - **问 agent 就能调参。** 随包内置 `dsh-dcp-config` skill，让 agent"调一下压缩"时配置指南自动加载，含交互式调参向导。
@@ -85,7 +85,7 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 
 两种方式写入的补丁一致：官方 `compaction-basic` 保留加载并设 `config: { auto: false }`（只关自动压缩，`/compact` 仍归官方 LLM 摘要），另起一段 `id: dsh-dcp` 在隔离的 `compaction` 作用域挂载 dsh-dcp，不占用根上的服务名。
 
-**升级说明**：从 0.17.x 及更早版本升级，bundle 方式升级包即拿到新补丁，无需操作；用 `npx dsh-dcp-setup` 独立挂载的，**重跑一次同一条 setup 命令**即可原地迁移（带日期备份，文件其余内容不动；官方条目已带 `config:` 时把 `auto: false` 并入其中；可重复执行）。没重跑之前：官方引擎仍被禁用，而 dsh-dcp 已进隔离区，所以 `/compact` 不可用（启动时有一条告警说明怎么做）；dsh-dcp 的自动压缩和 `/dcp compact` 都正常。用户手写的 `disabled: true`（不带 setup 标记）不会被自动改：setup 会明确提示该条目仍处于禁用状态、`/compact` 不可用，以及手改方法（把 `disabled: true` 换成 `config: { auto: false }`），但只自动迁移它自己写入的块。
+**升级说明**：从 0.17.x 及更早版本升级，**不需要做任何操作**。升级后第一次启动时，如果 `/compact` 不可用是旧版 `npx dsh-dcp-setup` 写入的安装块造成的（带 setup 标记的块里官方 `compaction-basic` 是 `disabled: true`），dsh-dcp 本次启动按升级前的布局工作（注册在根作用域，`/compact` 仍可用），同时在后台把该安装块原地迁移成 `config: { auto: false }`（先做带日期的备份，只改 setup 自己写的那一块，原子写入），并打一行 info 说明迁移了哪个文件；下次启动自动进入并存布局。只检查当前 profile 的 `cordis.patch.yml` 与 home patch（`$DSH_HOME/cordis.patch.yml`），两处都有老块就都迁移；根作用域已被别的压缩引擎占用时保持隔离，但文件照样迁移。手写的 `disabled: true`（没有 setup 标记）不会迁移，启动仍有一条告警说明手动步骤（把该条目改成 `config: { auto: false }`）；迁移失败（文件只读等）也是告警加手动步骤（把该条目改成 `config: { auto: false }`：直接编辑文件，或让文件可写后重跑 `npx dsh-dcp-setup`）；迁移成功但文件里另有一条手写的 `disabled: true` 时打一行 info 提示 setup 块已迁移、手写条目仍需手动改；真正的写后校验失败会先从备份恢复原文件再告警；插件照常工作。重跑 `npx dsh-dcp-setup` 仍然可用，但不再是必需的。
 
 ## 与其他压缩引擎并存
 
@@ -102,6 +102,34 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 | `/compact` | 根作用域引擎——默认官方 `compaction-basic`（LLM 摘要）；被其他引擎替换时归对方 |
 | `/dcp`、`/dcp compact` | dsh-dcp 确定性压缩（暂停期间也可用） |
 | 压力 / 溢出恢复 / 轮数 / 模型切换 | dsh-dcp；检测到其他非官方压缩引擎运行时暂停自动压缩 |
+
+## 自动压缩模式：auto / manual
+
+`mode` 配置键（默认 `auto`）是四类自动触发（压力、溢出恢复、轮数、模型切换）的总闸门，`volatile`，可热切换：
+
+- **`auto`**：四类自动触发照常工作。
+- **`manual`**：四类自动触发全部关闭，只保留手动 `/dcp compact`（`/dcp prune`、`/dcp set` 照常）；`/compact` 不受影响（它归官方引擎）。进入 `manual`（含启动时配置已是 `manual`）日志打一行 `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`；之后切回 `auto` 打一行 `automatic compaction resumed`。让位状态 `coexist.pauseReason` 在 `manual` 与别的引擎同时成立时报 `manual`（manual 优先）。
+- **会话内切换**：`/dcp set mode manual` / `/dcp set mode auto`（也接受 `/dcp set mode 手动`、`/dcp set mode 自动`，不区分大小写），只改本次运行，不改配置，且这个本次运行值**活过别的配置键的保存**（其它 `/dcp set` 键会被之后的配置保存重置，是既有行为）；`/dcp status` 的配置行含 `mode=<当前值>`，在 `manual` 时显示 `自动压缩：关（mode: manual；/dcp compact 仍可用）`（英文 `auto: off (mode: manual; /dcp compact still works)`）。`setMode()` 只接受小写 `'auto'` / `'manual'`。
+- 与继承自基类的 `auto: false` 效果相近，区别是 `mode` 为 `volatile`：面板保存或 `setMode` 即可热切换，不重挂载引擎。
+- **`setMode` 的持久化**：默认走宿主 `settings` 路径（bundle 方式安装），成功后结果和事件里带 `storage: 'settings'` 与 `revision`。宿主的 `settings.mutate` 不可用或拒绝写入（非并发冲突）时，dsh-dcp 直接在我们条目所在补丁文件的 `config:` 下新增或替换 `mode:` 行（写之前留一个滚动备份 `cordis.patch.yml.bak.dsh-dcp`，每次覆盖），结果和事件里带 `storage: 'file'`，没有 `revision`；本次运行立即生效，下次启动由文件生效。文件兜底后，宿主的设置面板在下一次启动前仍显示旧值（`getMode()`、`/dcp status` 显示新值）。`npx dsh-dcp-setup` 写入的条目是绝对路径，宿主会拒绝写配置，所以 setup 方式安装（无论 home 还是 `--profile`）都走这条文件兜底。条目 `config` 是流式写法、条目重复或找不到条目时写不了，返回 `persisted: false, reason: 'not-writable'`（`persist: 'required'` 抛错），不动文件。详见 [docs/mode-interface.md](docs/mode-interface.md)。
+
+## 给插件作者：`dshDcp` 服务
+
+dsh-dcp 在入口 ctx 暴露切换接口，其它插件可读取并切换 `mode`：
+
+```js
+// 加载函数里不要同步 ctx.get('dshDcp') 一次就长期持有（此时 dsh-dcp 可能还没加载）；
+// 用依赖注入，或每次使用时再延迟 ctx.get('dshDcp')。
+ctx.inject(['dshDcp'], (ctx) => {
+  const dsh = ctx.dshDcp
+  const mode = dsh.getMode() // 'auto' | 'manual'
+  // await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision?, storage? }
+})
+```
+
+- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；同一引擎上的 `setMode` 调用串行化（后调用生效）、不重挂载引擎，选项/模式不合法抛 `invalid-options` / `invalid-mode`，只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`（不要吞错；保存途中卸载且写入成功时照常返回结果，含 `storage` 与 `revision`，不发事件）；切换后按返回的 `persisted` / `storage` 记录结果，退出时用 `ctx.effect` 恢复。
+- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason?, storage? })`，`reason` 只在未持久化时出现，`storage` 只在已持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
+- 完整契约、选项、错误码、示例与已知限制：[docs/mode-interface.md](docs/mode-interface.md)。
 
 ## 开启
 
@@ -132,6 +160,7 @@ const text = summary[0].text
 ## 更多细节
 
 - **配置全表、`/dcp` 命令全表、触发机制、卸载与已知边界** — [中文](docs/configuration.md) · [English](docs/configuration.en.md)
+- **给插件作者的 `dshDcp` 服务与 `@aiwayds/dsh-dcp/mode` 导出** — [中文](docs/mode-interface.md) · [English](docs/mode-interface.en.md)
 - **不做语义归纳**：dsh-dcp 保留"出现过的事实"，不"理解"代码；需要深度语义摘要请继续用官方 `compaction-basic`。`/compact` 归根作用域上的引擎（默认官方 `compaction-basic`），检查点卡片与基础超长工具结果截断仍由 dsh 宿主负责；dsh-dcp 额外提供重复调用与陈旧报错的零 LLM 表面剪枝。
 
 <div align="center">
