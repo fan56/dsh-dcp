@@ -3,6 +3,21 @@
 All notable changes to dsh-dcp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.0] - 2026-12-24
+
+### Added
+- **`mode` config key (`auto` default / `manual`)** — a volatile, hot-switchable master gate for dsh-dcp's four automatic triggers (pressure, context-overflow recovery, round interval, model switch). `manual` turns all four automatic triggers off and keeps only manual `/dcp compact` (`/dcp prune` and `/dcp set …` still work); `/compact` is unaffected (it belongs to the root-scope engine). Effect is close to the inherited base-class `auto: false`, except `auto: false` is not volatile and needs a remount. Entering `manual` logs `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`; returning to `auto` logs `dsh-dcp: automatic compaction resumed`.
+- **`/dcp set mode manual|auto`** (also accepts `手动` / `自动`) — changes the mode for the current run only; `/dcp status` now reports `自动压缩：关（mode: manual；/dcp compact 仍可用）` / `auto: off (mode: manual; /dcp compact still works)` in `manual` mode.
+- **`dshDcp` service and `dsh-dcp/mode` event for plugin authors** — the entry ctx provides `ctx.get('dshDcp')` → `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; `setMode` updates memory first, then persists via host `settings.mutate`, and returns `{ mode, previous, persisted, reason?, revision? }`; errors `invalid-mode` / `conflict` / `not-writable` / `not-loaded`. Full contract: `docs/mode-interface.md` / `docs/mode-interface.en.md`.
+- **`./mode` package export and type declarations** — `@aiwayds/dsh-dcp/mode` exports the runtime constants (`DCP_MODES`, `DCP_SERVICE_NAME`, `DCP_MODE_EVENT`, `DCP_MODE_FIELDS`, `DCP_MODE_REASONS`, `DCP_MODE_ERROR_CODES`, `DcpModeError`, `parseDcpMode`) and `types/mode.d.ts` (`tsconfig.mode-types.json` typecheck).
+
+### Changed
+- **Web / Desktop config panel** — new segmented `mode` field (auto / manual) at the top of the Compaction strategy tab; presets reset `mode` to `auto`; the Status tab renders a runtime line from `/api/dsh-dcp/stats` `coexist` (`auto: on` / `paused` with reason / `off`, plus who owns `/compact` when not the official engine) and hides it when `coexist` is absent. The sidebar field count grows from 21 to 22.
+- **Documentation** — both READMEs, `docs/configuration.md` / `.en.md`, the bundled `dsh-dcp-config` skill, and the package detail docs (`detail/DETAIL.md` / `.zh.md`) describe the `mode` switch, the `dshDcp` service and the interface docs.
+
+### Known limitation
+- **Entries only in the home patch or a command-line overlay** — when the dsh-dcp entry is inserted only in the home patch (`~/.dsh/cordis.patch.yml`, the default target of `npx dsh-dcp-setup`) or in a command-line overlay, the host refuses programmatic config writes, so `setMode` returns `persisted: false, reason: 'not-writable'` (the change lasts this session only). To persist the mode, install as a bundle (`dsh plugin add @aiwayds/dsh-dcp`) or use `npx dsh-dcp-setup --profile <name>` to target a profile patch.
+
 ## [0.19.0] - 2026-12-24
 
 > **Upgrade note (from 0.17.x and earlier).** Bundle installs need no action — upgrading the package ships the new patch. Standalone setup installs (`npx dsh-dcp-setup`) must re-run the same setup command once: it migrates the setup-written `compaction-basic` entry from `disabled: true` to `config: { auto: false }` in place (merges `auto: false` into an existing `config:` block when the official entry already has one; dated backup first; safe to repeat; blocks with an inline `config`, an empty `config:` or an existing `auto` are left untouched with manual instructions). Until you re-run it, the official engine stays disabled while dsh-dcp now lives in its isolated scope, so **`/compact` is unavailable** (startup logs a warning explaining what to do); dsh-dcp's automatic compaction and `/dcp compact` keep working. Hand-written `disabled: true` entries without the setup marker are not auto-migrated — setup only migrates blocks it wrote itself, and explicitly warns (with the entry's line) that the official entry is still disabled, that `/compact` is unavailable, and how to fix it by hand (replace `disabled: true` with `config: { auto: false }`).
