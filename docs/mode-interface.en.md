@@ -26,7 +26,7 @@ function currentMode(ctx) {
 
 - `ctx.inject(['dshDcp'], cb)` runs the callback once the `dshDcp` service is available and passes a scope with `dshDcp` on it; the scope is disposed when the service unloads. Equivalently, declare `inject: ['dshDcp']` statically in your plugin and read `ctx.dshDcp`; without that declaration, reading `ctx.dshDcp` triggers the host's inject guard error.
 - `ctx.get('dshDcp')` returns `undefined` when the service is not provided (it does not throw); the service is unregistered when dsh-dcp unloads, so caching an old reference is meaningless.
-- dsh-dcp may unload while a save is in flight: `setMode` then throws `DcpModeError('not-loaded')`. Handle it (see section 7); do not swallow it with `.catch(() => {})`.
+- dsh-dcp may unload while a save is in flight: when the write already succeeded before the unload, `setMode` returns its result normally (including `revision`) and emits no event; when the write fails, the normal failure rules apply (no rollback). Only a call whose engine was already unloaded when it started (including a queued call that had not started yet) throws `DcpModeError('not-loaded')`. Handle it (see section 7); do not swallow it with `.catch(() => {})`.
 - Event and service names, field names and error codes are exported as constants from `@aiwayds/dsh-dcp/mode`; consumers should use the constants rather than hard-coded strings.
 
 Service shape:
@@ -98,7 +98,7 @@ Execution order and concurrency:
    - Any other failure (no `settings` service, entry not writable, host rejects the write, …): with `persist === 'required'`, if memory still holds this call's value roll it back to `previous` and throw `DcpModeError('not-writable')` (`detail` carries the host reason); otherwise keep the in-memory change and this run's override, and return `persisted: false, reason: 'not-writable'`.
    - `persist === false`: skip the host, keep the in-memory change and this run's override, return `persisted: false, reason: 'not-requested'`.
    - **Rollback condition**: any rollback (`SETTINGS_CONFLICT`, a `'required'` write failure) runs only when memory still holds this call's value; if a later call already changed it, memory is left alone.
-   - **Unloaded mid-save**: memory is not changed and no event is emitted; if the write already succeeded before the unload, the result is returned normally, otherwise the normal failure rules return or throw.
+   - **Unloaded mid-save**: memory is not changed and no event is emitted; if the write already succeeded before the unload, the result is returned normally (including `revision`), otherwise the normal failure rules return or throw (no rollback). Only a call whose engine was already unloaded when it started (including a queued call that had not started yet) throws `not-loaded`.
    - Requesting the `mode` that is already current: still runs (idempotent write, not skipped; the event has `previous === mode`).
 7. Emit `dsh-dcp/mode` on the entry ctx with `(mode, previous, info)`, where `info` is `{ persisted, reason? }` (`reason` present only when not persisted); then immediately re-evaluate the yield gate and log the transition (when the state changed).
 
@@ -112,7 +112,7 @@ Failure and memory summary: validation failures and a preflight `conflict` / `no
 |---|---|---|
 | `invalid-mode` | `mode` is not lowercase `'auto'` or `'manual'` | unchanged |
 | `invalid-options` | `options` is not an object (and not omitted), `persist` is not `true`/`false`/`'required'`, or `expectedRevision` is not a non-negative integer | unchanged |
-| `not-loaded` | dsh-dcp engine has been unloaded (including mid-save) | unchanged |
+| `not-loaded` | the dsh-dcp engine was already unloaded when the call started (including a queued call that had not started yet) | unchanged |
 | `conflict` | `expectedRevision` differs from the current revision, or `settings.mutate` throws `SETTINGS_CONFLICT` | unchanged for the former; for the latter, rolled back to `previous` if memory still holds this call's value |
 | `not-writable` | Only with `persist: 'required'` when the write fails (no `settings`, namespace not configurable, host rejects write) | on write failure, rolled back to `previous` if memory still holds this call's value; `detail` carries the host reason |
 

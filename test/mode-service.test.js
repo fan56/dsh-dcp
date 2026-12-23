@@ -787,6 +787,131 @@ test('parseDcpMode safely rejects null-prototype objects and the public api is f
   assert.throws(() => { /** @type {any} */ (api).extra = 1 }, TypeError)
 })
 
+// ---- explicit mode writes and the run override ----
+
+test('a volatile update naming the mode path clears the override even when the value is unchanged (path arrays)', async () => {
+  let fileMode = 'auto'
+  const settings = createSettings({ revision: 3 })
+  const ctx = engineCtx({ services: { settings: settings.service } })
+  const raw = { mode: { get: () => fileMode } }
+  const engine = new DcpEngine(ctx, raw)
+  const api = ctx.get('dshDcp')
+
+  await api.setMode('manual', { persist: false })
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.equal(api.getMode(), 'manual')
+
+  // The host payload is an array of path arrays: [['mode']].
+  ctx.emit('loader/volatile-update', [['mode']])
+  assert.equal(raw.mode.get(), 'auto')
+  assert.equal(engine.dcp.mode, 'auto')
+  assert.equal(api.getMode(), 'auto')
+})
+
+test('a volatile update naming the mode path clears the override even when the value is unchanged (path strings)', async () => {
+  let fileMode = 'auto'
+  const settings = createSettings({ revision: 3 })
+  const ctx = engineCtx({ services: { settings: settings.service } })
+  const raw = { mode: { get: () => fileMode } }
+  const engine = new DcpEngine(ctx, raw)
+  const api = ctx.get('dshDcp')
+
+  await api.setMode('manual', { persist: false })
+  assert.equal(api.getMode(), 'manual')
+
+  // String-array payload: ['mode'].
+  ctx.emit('loader/volatile-update', ['mode'])
+  assert.equal(engine.dcp.mode, 'auto')
+  assert.equal(api.getMode(), 'auto')
+})
+
+test('a volatile update without paths keeps the override when the value is unchanged', async () => {
+  let fileMode = 'auto'
+  const settings = createSettings({ revision: 3 })
+  const ctx = engineCtx({ services: { settings: settings.service } })
+  const raw = { mode: { get: () => fileMode } }
+  const engine = new DcpEngine(ctx, raw)
+  const api = ctx.get('dshDcp')
+
+  await api.setMode('manual', { persist: false })
+  ctx.emit('loader/volatile-update')
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.equal(api.getMode(), 'manual')
+
+  // Without paths, a changed value is still the fallback signal.
+  fileMode = 'auto'
+  ctx.emit('loader/volatile-update')
+  assert.equal(api.getMode(), 'manual')
+  fileMode = 'manual'
+  ctx.emit('loader/volatile-update')
+  // changed value clears the override, yet resolves to the same manual mode
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.equal(api.getMode(), 'manual')
+})
+
+test('an explicit same-value mode write announced by settings/document-updated clears the override', async () => {
+  const settings = createSettings({ revision: 3 })
+  const entry = { id: 'dsh-dcp', name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js', config: { thresholdRatio: 0.7 } }
+  const ctx = engineCtx({ services: { settings: settings.service }, entries: [entry] })
+  const engine = new DcpEngine(ctx, boxedConfig(settings))
+  const api = ctx.get('dshDcp')
+  assert.equal(entry.options.config.mode, undefined)
+
+  await api.setMode('manual', { persist: false })
+  assert.equal(api.getMode(), 'manual')
+
+  // An unrelated key's save leaves the explicit mode absent: override survives.
+  ctx.emit('settings/document-updated', 'dsh-dcp', 1)
+  assert.equal(api.getMode(), 'manual')
+
+  // Another writer explicitly writes mode: auto (same resolved value as before).
+  entry.options.config.mode = 'auto'
+  ctx.emit('settings/document-updated', 'dsh-dcp', 2)
+  assert.equal(engine.dcp.mode, 'auto')
+  assert.equal(api.getMode(), 'auto')
+})
+
+test('unload during a successful save still reports revision, with and without expectedRevision', async () => {
+  for (const expected of [undefined, 5]) {
+    const gate = deferred()
+    let revision = expected === undefined ? 2 : 5
+    let listed = true
+    const files = { mode: 'auto' }
+    const settings = {
+      describe: () => (listed ? [{ ns: 'dsh-dcp', revision, value: { ...files } }] : []),
+      async mutate(ns, ops, expectedRevision) {
+        await gate.promise
+        if (expectedRevision !== undefined && expectedRevision !== revision) {
+          throw Object.assign(new Error('revision conflict'), { code: 'SETTINGS_CONFLICT' })
+        }
+        const op = /** @type {any} */ (ops[0])
+        files.mode = op.value
+        revision += 1
+      },
+    }
+    const ctx = engineCtx({ services: { settings } })
+    const raw = { mode: { get: () => files.mode } }
+    const engine = new DcpEngine(ctx, raw)
+    const api = ctx.get('dshDcp')
+
+    const pending = api.setMode('manual', expected === undefined ? undefined : { expectedRevision: expected })
+    await flush()
+    // The engine unloads while mutate is in flight; the namespace is no longer listed.
+    listed = false
+    disposeService(ctx)
+    gate.resolve()
+
+    const result = await pending
+    assert.deepEqual(result, {
+      mode: 'manual',
+      previous: 'auto',
+      persisted: true,
+      revision: (expected === undefined ? 2 : 5) + 1,
+    })
+    assert.equal(engine.dcp.mode, 'manual')
+  }
+})
+
 // ---- package exports, files and published contents ----
 
 test('package exports the ./mode entry with types and ships types/mode.d.ts only', async () => {

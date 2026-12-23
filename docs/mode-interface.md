@@ -25,7 +25,7 @@ function currentMode(ctx) {
 
 - `ctx.inject(['dshDcp'], cb)` 在 `dshDcp` 服务就绪后运行回调，回调收到带 `dshDcp` 的作用域；服务卸载时该作用域随之销毁。等价地，可以在自己的插件里静态声明 `inject: ['dshDcp']` 后访问 `ctx.dshDcp`；没声明时直接读 `ctx.dshDcp` 会触发宿主的注入守卫错误。
 - `ctx.get('dshDcp')` 在未提供时返回 `undefined`，不抛错；服务随 dsh-dcp 卸载注销，缓存旧引用没有意义。
-- dsh-dcp 可能在保存途中卸载：`setMode` 此时抛 `DcpModeError('not-loaded')`，调用方要处理（见第 7 节），不要用 `.catch(() => {})` 吞掉。
+- dsh-dcp 可能在保存途中卸载：写入在卸载前已成功时 `setMode` 照常返回结果（含 `revision`）且不发事件，写入失败按原有失败规则处理（不回滚）；只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `DcpModeError('not-loaded')`，调用方要处理（见第 7 节），不要用 `.catch(() => {})` 吞掉。
 - 事件与服务的名字、字段名、错误码都在 `@aiwayds/dsh-dcp/mode` 中导出为常量，消费方应引用常量而不是硬编码字符串。
 
 服务形状：
@@ -97,7 +97,7 @@ interface DcpModeEventInfo {
    - 其他失败（没有 `settings` 服务、条目不可写、宿主拒绝写入等）：`persist === 'required'` 时若内存仍是本次设置的值则回滚到 `previous`，并抛 `DcpModeError('not-writable')`（`detail` 携带宿主原始原因）；否则保留内存修改与本次运行覆盖值，返回 `persisted: false, reason: 'not-writable'`。
    - `persist === false`：不调用宿主，保留内存修改与本次运行覆盖值，返回 `persisted: false, reason: 'not-requested'`。
    - **回滚条件**：任何回滚（`SETTINGS_CONFLICT`、`'required'` 的写入失败）只在内存仍是本次设置的值时执行；若后来的调用已经改了它，就不动内存。
-   - **保存途中被卸载**：不再改内存、不再发事件；若写入在卸载前已成功，照常返回结果，否则按对应的失败规则返回或抛错。
+   - **保存途中被卸载**：不再改内存、不再发事件；若写入在卸载前已成功，照常返回结果（含 `revision`），否则按对应的失败规则返回或抛错（不回滚）；只有调用一开始引擎就已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`。
    - 请求的 `mode` 与当前相同：照常执行（幂等写入，不跳过；事件里 `previous === mode`）。
 7. 在入口 ctx 上发事件 `dsh-dcp/mode`，参数 `(mode, previous, info)`，`info` 为 `{ persisted, reason? }`（`reason` 只在未持久化时出现）；然后立即重算让位闸门并打过渡日志（若状态变化）。
 
@@ -111,7 +111,7 @@ interface DcpModeEventInfo {
 |---|---|---|
 | `invalid-mode` | `mode` 不是小写 `'auto'` 或 `'manual'` | 未改动 |
 | `invalid-options` | `options` 不是对象（也不是省略）、`persist` 不是 `true`/`false`/`'required'`、`expectedRevision` 不是非负整数 | 未改动 |
-| `not-loaded` | dsh-dcp 引擎已卸载（含保存途中被卸载） | 未改动 |
+| `not-loaded` | 调用开始时 dsh-dcp 引擎已卸载（含排队中尚未开始执行的调用） | 未改动 |
 | `conflict` | `expectedRevision` 与当前 revision 不等；或 `settings.mutate` 抛 `SETTINGS_CONFLICT` | 前者未改动；后者若内存仍是本次设置的值则回滚到 `previous` |
 | `not-writable` | 仅 `persist: 'required'` 且写入失败（无 `settings`、命名空间不可配置、宿主拒绝写入） | 写入失败时若内存仍是本次设置的值则回滚到 `previous`；`detail` 为宿主原因 |
 

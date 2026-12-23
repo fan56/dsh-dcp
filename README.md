@@ -127,7 +127,7 @@ ctx.inject(['dshDcp'], (ctx) => {
 })
 ```
 
-- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；同一引擎上的 `setMode` 调用串行化（后调用生效）、不重挂载引擎，选项/模式不合法抛 `invalid-options` / `invalid-mode`，保存途中卸载抛 `not-loaded`（不要吞错）；切换后按返回的 `persisted` 记录结果，退出时用 `ctx.effect` 恢复。
+- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；同一引擎上的 `setMode` 调用串行化（后调用生效）、不重挂载引擎，选项/模式不合法抛 `invalid-options` / `invalid-mode`，只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`（不要吞错；保存途中卸载且写入成功时照常返回结果，含 `revision`，不发事件）；切换后按返回的 `persisted` 记录结果，退出时用 `ctx.effect` 恢复。
 - 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason? })`，`reason` 只在未持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
 - 完整契约、选项、错误码、示例与已知限制：[docs/mode-interface.md](docs/mode-interface.md)。
 

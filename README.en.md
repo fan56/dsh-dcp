@@ -128,7 +128,7 @@ ctx.inject(['dshDcp'], (ctx) => {
 })
 ```
 
-- Service shape: `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; `setMode` calls on one engine are serialized (the last call wins) and never remount the engine; invalid options/mode throw `invalid-options` / `invalid-mode`, unloading mid-save throws `not-loaded` (do not swallow it); log the result according to `persisted` and restore in the `ctx.effect` cleanup.
+- Service shape: `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; `setMode` calls on one engine are serialized (the last call wins) and never remount the engine; invalid options/mode throw `invalid-options` / `invalid-mode`; `not-loaded` is thrown only when the engine was already unloaded when the call started (including a queued call that had not started yet) (do not swallow it; an unload mid-save after a successful write still returns the result, including `revision`, and emits no event); log the result according to `persisted` and restore in the `ctx.effect` cleanup.
 - Event `dsh-dcp/mode` (`(mode, previous, { persisted, reason? })`, `reason` present only when not persisted); error codes `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`; import constants and types from `@aiwayds/dsh-dcp/mode`.
 - Full contract, options, error codes, examples and known limitations: [docs/mode-interface.en.md](docs/mode-interface.en.md).
 
