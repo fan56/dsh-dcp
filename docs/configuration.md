@@ -165,7 +165,7 @@ ctx.inject(['dshDcp'], (ctx) => {
 ```
 
 - 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；`setMode` 先改内存再写配置，返回 `persisted` / `reason` / `storage` / `revision`；同一引擎上的调用串行化（后调用生效）、不重挂载引擎；`setMode` 只接受小写 `'auto'` / `'manual'`，`options` 不合法抛 `invalid-options`；保存途中引擎被卸载时，写入成功照常返回结果（含 `storage` 与 `revision`）且不发事件，写入失败按原有失败规则处理（不回滚），只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`（不要吞错）。
-- 保存成功时结果里的 `storage` 为 `'settings'`（宿主 `settings` 写入，带 `revision`）或 `'file'`（宿主不可用或拒绝写入时改写补丁文件里自己条目的 `mode:` 行，无 `revision`，写前留滚动备份 `cordis.patch.yml.bak.dsh-dcp`；`npx dsh-dcp-setup` 写入的条目是绝对路径，宿主会拒绝，所以 setup 方式安装无论 home 还是 `--profile` 都走文件兜底）。条目 `config` 是流式写法、条目重复或找不到条目时返回 `persisted: false, reason: 'not-writable'`，不动文件。
+- 保存成功时结果里的 `storage` 为 `'settings'`（宿主 `settings` 写入，带 `revision`）或 `'file'`（宿主不可用或拒绝写入时改写补丁文件里自己条目的 `mode:` 行，无 `revision`，写前留滚动备份 `cordis.patch.yml.bak.dsh-dcp`；`npx dsh-dcp-setup` 写入的条目是绝对路径，宿主会拒绝，所以 setup 方式安装无论 home 还是 `--profile` 都走文件兜底；文件兜底后，宿主的设置面板在下一次启动前仍显示旧值，而 `getMode()`、`/dcp status` 显示的是新值）。条目 `config` 是流式写法、条目重复或找不到条目时返回 `persisted: false, reason: 'not-writable'`，不动文件。
 - 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason?, storage? })`，`reason` 只在未持久化时出现，`storage` 只在已持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
 - 完整契约、选项、错误码、示例与限制说明：[mode-interface.md](mode-interface.md)。
 
@@ -211,7 +211,7 @@ Node 版本要求：`^24.22.3 || >=26.13.1`（`package.json` 的 `engines`）。
 
 从 0.17.x 及更早版本升级，**不需要做任何操作**：
 
-- **首次启动自动迁移**：如果 `/compact` 不可用是旧版 `npx dsh-dcp-setup` 写入的安装块造成的（带 setup 标记的块里官方 `compaction-basic` 是 `disabled: true`），升级后第一次启动时 dsh-dcp 按升级前的布局工作（注册在根作用域，`/compact` 仍可用），同时在后台把 setup 写入的 `compaction-basic` 条目的 `disabled: true` 原地迁移成 `config: { auto: false }`，并打一行 info 说明迁移了哪个文件；下次启动自动进入并存布局。官方条目已带块形式 `config:` 时把 `auto: false` 并入其中（作为第一个子键，用户原有的键保留）；行内 `config: { ... }`、空 `config:` 或已有 `auto` 的块不自动改（启动告警仍给出手动步骤：删除 `disabled: true` 并在 `config` 下加 `auto: false`，或把已有的 `auto` 设为 `false`）。迁移前做带日期的备份（精确到秒，同名追加 `-1`、`-2`…），只改 setup 自己写入的那一块，文件其余内容不动，写入用同目录临时文件再 rename 原子替换。
+- **首次启动自动迁移**：如果 `/compact` 不可用是旧版 `npx dsh-dcp-setup` 写入的安装块造成的（带 setup 标记的块里官方 `compaction-basic` 是 `disabled: true`），升级后第一次启动时 dsh-dcp 按升级前的布局工作（注册在根作用域，`/compact` 仍可用），同时在后台把 setup 写入的 `compaction-basic` 条目的 `disabled: true` 原地迁移成 `config: { auto: false }`，并打一行 info 说明迁移了哪个文件；下次启动自动进入并存布局。官方条目已带块形式 `config:` 时把 `auto: false` 并入其中（作为第一个子键，用户原有的键保留）；行内 `config: { ... }`、空 `config:` 或已有 `auto` 的块不自动改（启动告警仍给出手动步骤：删除 `disabled: true` 并在 `config` 下加 `auto: false`，或把已有的 `auto` 设为 `false`）。迁移前做带日期的备份（精确到秒，同名追加 `-1`、`-2`…），只改 setup 自己写入的那一块，文件其余内容不动，写入用同目录临时文件再 rename 原子替换。迁移成功但文件里别处还留着一条手写的 `disabled: true` 时，打一行 info 说明 setup 块已迁移、那条手写条目仍需手动改成 `config: { auto: false }`；真正的写后校验失败（重读失败、解析不了、setup 块仍是旧形态）会先从备份恢复原文件，再告警并给出手动步骤。
 - **只检查两个文件**：当前 profile 的 `cordis.patch.yml` 与 home patch（`$DSH_HOME/cordis.patch.yml`）；两处都有老块就都迁移，其它 profile 的 patch 不碰。根作用域已被别的压缩引擎占用时保持隔离，但文件照样迁移；一个文件迁移失败（文件只读等）不影响另一个文件，失败的那个给出告警和手动步骤，插件照常工作。
 - **重跑 `npx dsh-dcp-setup` 仍然可用**（命令行为不变：幂等、带日期备份、只追加），但不再是升级必需的步骤。
 - **用户手写的 `disabled: true`**（不带 setup 标记）不会被自动改：启动仍有一条告警，指明 `/compact` 不可用以及手改方法（把该条目改成 `config: { auto: false }`，删掉 `disabled: true`；或删掉手写行后重跑 `npx dsh-dcp-setup`）。迁移失败时也是告警加同样的手动步骤。
