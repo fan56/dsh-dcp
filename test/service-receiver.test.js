@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { ManualCompactionError } from '@deepseek-ai/dsh-compaction'
 import { DcpEngine } from '../lib/index.js'
 import { executeDcp } from '../lib/command.js'
+import { createMockCtx } from './helpers/mock-ctx.js'
 
 /**
  * Regression tests for cordis service receivers.
@@ -18,34 +19,6 @@ import { executeDcp } from '../lib/command.js'
  * class did not declare it". These tests drive every seam through both
  * receiver shapes and assert state stays shared with the original instance.
  */
-
-/** Minimal cordis-shaped context; `sessions.list` backs sessionStatsOverview(). */
-function mockCtx(sessions = []) {
-  return {
-    on: () => () => {},
-    effect: (factory) => {
-      const iterator = factory()
-      const disposers = []
-      let step = iterator.next()
-      while (!step.done) {
-        disposers.push(step.value)
-        step = iterator.next()
-      }
-      return () => disposers.forEach((dispose) => dispose())
-    },
-    reflect: { provide: () => {} },
-    commands: { register: () => () => {} },
-    logger: { info: () => {}, warn: () => {} },
-    tokenMeter: { estimateMessage: () => 0 },
-    skills: {
-      registerProvider() {
-        return () => {}
-      },
-    },
-    sessionProjections: { register: () => () => {} },
-    sessions: { list: () => sessions },
-  }
-}
 
 /** cordis `withProps(receiver, service)` — the ctx.mixin binding target. */
 function withProps(target, props) {
@@ -77,7 +50,7 @@ function fakeAgent(session) {
 }
 
 test('compactNow passes the trigger-label read on derived receivers', async () => {
-  const engine = new DcpEngine(mockCtx(), {})
+  const engine = new DcpEngine(createMockCtx(), {})
   const agent = fakeAgent(fakeSession('s1'))
   for (const [label, receiver] of derivedReceivers(engine)) {
     const method = Reflect.get(engine, 'compactNow', receiver).bind(receiver)
@@ -95,7 +68,7 @@ test('compactNow passes the trigger-label read on derived receivers', async () =
 
 test('recordCompaction on derived receivers shares state with the original engine', () => {
   const session = fakeSession('shared')
-  const engine = new DcpEngine(mockCtx([session]), { notice: true })
+  const engine = new DcpEngine(createMockCtx({ sessions: [session] }), { notice: true })
   const result = { shadowedSeqs: [1, 2], shadowedTokenCount: 42, summarySeq: 7 }
 
   let calls = 0
@@ -121,7 +94,7 @@ test('recordCompaction on derived receivers shares state with the original engin
 })
 
 test('compactRegion on derived receivers records stats on the original engine', async () => {
-  const engine = new DcpEngine(mockCtx(), {})
+  const engine = new DcpEngine(createMockCtx(), {})
   const agent = fakeAgent(fakeSession('region'))
   const calls = []
   // Interpose on the parent seam; symbol-keyed bookkeeping still must land.
@@ -146,10 +119,10 @@ test('compactRegion on derived receivers records stats on the original engine', 
 })
 
 test('/dcp compact through a mixin-style ctx.compaction returns a classified failure, not a TypeError', async () => {
-  const engine = new DcpEngine(mockCtx(), {})
+  const engine = new DcpEngine(createMockCtx(), {})
   // command-compact and /dcp compact read ctx.compaction; the registry hands
   // out derived receivers, so simulate the exact production shape.
-  const ctx = mockCtx()
+  const ctx = createMockCtx()
   ctx.compaction = withProps(ctx, engine)
   const invocation = {
     rawInput: 'compact',

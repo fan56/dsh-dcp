@@ -4,6 +4,7 @@ import { ManualCompactionError } from '@deepseek-ai/dsh-compaction'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { DcpEngine } from '../lib/index.js'
 import { modelSwitchNoticeText } from '../lib/summarizer.js'
+import { createMockCtx } from './helpers/mock-ctx.js'
 
 /**
  * Model-switch watch coverage: `request/context` folding, the recency gate,
@@ -11,41 +12,6 @@ import { modelSwitchNoticeText } from '../lib/summarizer.js'
  * per-session independence. The listener ctx / spy engine / fake session
  * doubles mirror triggers.test.js.
  */
-function listenerCtx() {
-  const listeners = new Map()
-  const warnings = []
-  const ctx = {
-    __listeners: listeners,
-    __warnings: warnings,
-    /** Current priced surface size served by the token meter; tests move it to exercise the size gate. */
-    __surfaceTokens: 100000,
-    on: (name, handler) => {
-      if (!listeners.has(name)) listeners.set(name, [])
-      listeners.get(name).push(handler)
-      return () => { const hs = listeners.get(name); hs.splice(hs.indexOf(handler), 1) }
-    },
-    effect: (factory) => {
-      const iterator = factory()
-      const disposers = []
-      let step = iterator.next()
-      while (!step.done) {
-        disposers.push(step.value)
-        step = iterator.next()
-      }
-      return () => disposers.forEach((dispose) => dispose())
-    },
-    reflect: { provide: () => {} },
-    commands: { register: () => () => {} },
-    logger: { info: () => {}, warn: (text) => warnings.push(text) },
-    tokenMeter: {
-      estimateMessage: () => 0,
-      measure: () => ({ surfaceTokens: ctx.__surfaceTokens }),
-    },
-    skills: { registerProvider() { return () => {} } },
-    sessionProjections: { register: () => () => {} },
-  }
-  return ctx
-}
 
 class SwitchSpyEngine extends DcpEngine {
   compactNowCalls = 0
@@ -88,7 +54,7 @@ const rounds = (ctx, session, count) => {
 
 test('first request/context seeds the baseline; identical repeats are silent', () => {
   const session = fakeSession('m1')
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new SwitchSpyEngine(ctx, {})
   fire(ctx, 'session/event', session, route('deepseek', 'deepseek-chat'))
   assert.equal(session.appended.length, 0, 'seeding never announces')
@@ -98,7 +64,7 @@ test('first request/context seeds the baseline; identical repeats are silent', (
 
 test('notice mode (default) appends the suggestion row after the recency gate', () => {
   const session = fakeSession('m2')
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new SwitchSpyEngine(ctx, {})
   fire(ctx, 'session/event', session, route('deepseek', 'deepseek-chat'))
   rounds(ctx, session, 12)
@@ -117,7 +83,7 @@ test('notice mode (default) appends the suggestion row after the recency gate', 
 
 test('switches within 10 rounds of the last compaction are ignored', () => {
   const session = fakeSession('m3')
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   // notice: false silences the *compaction* rows that recordCompaction would
   // otherwise add to the count; switch rows answer only to onModelSwitch.
   const engine = new SwitchSpyEngine(ctx, { notice: false })
@@ -137,7 +103,7 @@ test('switches within 10 rounds of the last compaction are ignored', () => {
 test('auto mode compacts at the next idle boundary with the model-switch label', async () => {
   const session = fakeSession('m4')
   const agent = { session, options: {} }
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new DcpEngine(ctx, { onModelSwitch: 'auto', notice: true })
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
@@ -164,7 +130,7 @@ test('auto mode compacts at the next idle boundary with the model-switch label',
 test('auto mode downgrades to notice when auto: false', () => {
   const session = fakeSession('m5')
   const agent = { session, options: {} }
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new SwitchSpyEngine(ctx, { onModelSwitch: 'auto', auto: false })
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
@@ -176,7 +142,7 @@ test('auto mode downgrades to notice when auto: false', () => {
 
 test('off mode is fully silent', () => {
   const session = fakeSession('m6')
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new SwitchSpyEngine(ctx, { onModelSwitch: 'off' })
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
@@ -187,7 +153,7 @@ test('off mode is fully silent', () => {
 
 test('provider change alone is a switch; reasoning-model pair changes count too', () => {
   const session = fakeSession('m7')
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new SwitchSpyEngine(ctx, { notice: false })
   fire(ctx, 'session/event', session, route('deepseek', 'deepseek-chat'))
   rounds(ctx, session, 10)
@@ -202,7 +168,7 @@ test('provider change alone is a switch; reasoning-model pair changes count too'
 test('busy keeps the auto compaction pending for the next idle; other failures drop it', async () => {
   const session = fakeSession('m8')
   const agent = { session, options: {} }
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new SwitchSpyEngine(ctx, { onModelSwitch: 'auto' })
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
@@ -225,7 +191,7 @@ test('busy keeps the auto compaction pending for the next idle; other failures d
 test('the auto compaction and the round trigger share one single-flight per session', async () => {
   const session = fakeSession('m9')
   const agent = { session, options: {} }
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new DcpEngine(ctx, { onModelSwitch: 'auto', roundInterval: 10 })
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
@@ -249,7 +215,7 @@ test('the auto compaction and the round trigger share one single-flight per sess
 test('a manual compact between detection and the next idle satisfies the switch', async () => {
   const session = fakeSession('m10')
   const agent = { session, options: {} }
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new DcpEngine(ctx, { onModelSwitch: 'auto', notice: true })
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
@@ -288,7 +254,7 @@ const fakeResult = () => ({ shadowedSeqs: [1, 2], shadowedTokenCount: 500, summa
 test('malformed request/context payloads are ignored; subagent sessions fold independently', () => {
   const parent = fakeSession('parent')
   const child = fakeSession('child')
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new SwitchSpyEngine(ctx, {})
   fire(ctx, 'session/event', parent, { type: 'request/context', data: {} })
   fire(ctx, 'session/event', parent, { type: 'request/context' })
@@ -314,7 +280,7 @@ test('modelSwitchNoticeText covers both modes and both languages, falling back t
 
 test('size gate: switches below modelSwitchMinTokens are silent, at/above fire', () => {
   const session = fakeSession('m11')
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   const engine = new SwitchSpyEngine(ctx, {})
   fire(ctx, 'session/event', session, route('a', 'm1'))
   rounds(ctx, session, 10)
@@ -332,7 +298,7 @@ test('size gate: switches below modelSwitchMinTokens are silent, at/above fire',
 
 test('size gate: modelSwitchMinTokens 0 disables it; missing meter fails open', () => {
   const session = fakeSession('m12')
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   ctx.__surfaceTokens = 100
   const engine = new SwitchSpyEngine(ctx, { modelSwitchMinTokens: 0 })
   fire(ctx, 'session/event', session, route('a', 'm1'))
@@ -341,7 +307,7 @@ test('size gate: modelSwitchMinTokens 0 disables it; missing meter fails open', 
   assert.equal(session.appended.length, 1, '0 disables the size gate; the recency gate still ran')
 
   const meterless = fakeSession('m13')
-  const ctx2 = listenerCtx()
+  const ctx2 = createMockCtx()
   delete /** @type {any} */ (ctx2.tokenMeter).measure
   const engine2 = new SwitchSpyEngine(ctx2, {})
   fire(ctx2, 'session/event', meterless, route('a', 'm1'))
@@ -353,7 +319,7 @@ test('size gate: modelSwitchMinTokens 0 disables it; missing meter fails open', 
 test('size gate applies to auto mode too: no compaction when the surface is small', async () => {
   const session = fakeSession('m14')
   const agent = { session, options: {} }
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   ctx.__surfaceTokens = 5000
   const engine = new SwitchSpyEngine(ctx, { onModelSwitch: 'auto' })
   fire(ctx, 'session/event', session, route('a', 'm1'))
@@ -367,7 +333,7 @@ test('size gate applies to auto mode too: no compaction when the surface is smal
 test('size gate does not touch the round trigger (separate concern)', async () => {
   const session = fakeSession('m15')
   const agent = { session, options: {} }
-  const ctx = listenerCtx()
+  const ctx = createMockCtx()
   ctx.__surfaceTokens = 1000
   const engine = new DcpEngine(ctx, { roundInterval: 2, onModelSwitch: 'off' })
   fire(ctx, 'session/event', session, assistantMessage(1))

@@ -7,6 +7,7 @@ import {
   PRUNED_ERR_SUFFIX,
 } from '../lib/pruner.js'
 import { DcpEngine } from '../lib/index.js'
+import { createMockCtx } from './helpers/mock-ctx.js'
 
 const meter = {
   estimateMessage: (msg) => {
@@ -156,17 +157,11 @@ test('compactIfNeeded pre-prunes and skips full compaction when pressure drops b
     assistantCall('c2', 'fs.read', { path: 'src/x.ts' }),
     toolRes('c2', big),
   ])
-  const ctx = {
-    on: () => () => {},
-    effect: () => () => {},
-    reflect: { provide: () => {} },
-    commands: { register: () => () => {} },
-    skills: { registerProvider: () => () => {} },
-    sessionProjections: { register: () => Promise.resolve({ stateOf: () => undefined }) },
-    logger: { info: () => {}, warn: () => {} },
+  const ctx = createMockCtx({
     tokenMeter: meter,
     llm: { resolveModelInfo: async () => ({ context: { contextWindow: 650 }, defaultMaxTokens: 0 }) },
-  }
+    sessionProjections: { register: () => Promise.resolve({ stateOf: () => undefined }) },
+  })
   const engine = new DcpEngine(ctx, { thresholdRatio: 0.7, headroomTokens: 0, maxTokens: 1024, notice: true })
   const res = await engine.compactIfNeeded({ session }, 'pressure', new AbortController().signal)
   assert.equal(res, null, 'dropped below threshold after zero-LLM prune, skipped summarization')

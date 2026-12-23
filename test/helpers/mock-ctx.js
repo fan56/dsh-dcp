@@ -1,0 +1,375 @@
+/**
+ * Shared cordis-shaped mock context for DcpEngine tests.
+ *
+ * One constructor replaces the hand-written ctx doubles scattered across the
+ * engine test files, and adds an `isolate()`-aware provider view so tests keep
+ * working once DcpEngine registers itself under `ctx.isolate('compaction')`.
+ *
+ * Model:
+ *  - listeners, effects, commands, skill providers, warnings and the logger
+ *    are shared by every context derived through `isolate()`.
+ *  - `get(name)` / `reflect.provide(name, impl)` resolve per-name scopes:
+ *    a derived ctx isolates only the requested service name; every other name
+ *    keeps resolving against the shared table. A provider registered inside an
+ *    isolated scope is invisible to the parent (and vice versa); two
+ *    `isolate(name, sameLabel)` calls share one scope, while `isolate(name)`
+ *    without a label creates a fresh independent scope each time.
+ *  - `fiber.entry` and `loader.entries()` are injected from options for
+ *    consumers that inspect entry metadata.
+ *
+ * Differences from real cordis:
+ *  - Plain objects with prototype inheritance, not a Context proxy; service
+ *    properties (tokenMeter, logger, ...) are ordinary own properties on the
+ *    root ctx, so mutations made after `isolate()` are visible to derivatives.
+ *  - `on`/`emit` are synchronous and simple; there is no waterfall/event
+ *    dispatch machinery. `emit` just invokes registered listeners.
+ *  - `effect(factory)` runs a generator factory synchronously and records its
+ *    yielded disposers; there is no async fiber lifecycle, nesting, or
+ *    effect-tree metadata.
+ *  - No registry, `inject()`, intercepts, or dependency activation. `get()`
+ *    does not throw for unknown names (returns undefined), and for a
+ *    non-isolated name it falls back to a same-named service property.
+ *  - `isolate()` splits only `get`/`reflect.provide` lookup; ordinary property
+ *    access on a derived ctx still inherits the root's service properties
+ *    (e.g. `iso.compaction` reads a property set on the root ctx). It does
+ *    not create a cordis fiber or the root isolation symbol table.
+ *  - `reflect.provide` records the value synchronously and returns a disposer
+ *    (like cordis) but does not notify dependents; registering a second value
+ *    in the same scope throws like cordis.
+ */
+
+/** @typedef {{ value: unknown, hasValue: boolean }} Scope */
+
+/** @type {WeakMap<object, Record<string, Scope>>} */
+const VIEW_SCOPES = new WeakMap()
+
+const RESERVED_PROPERTIES = new Set([
+  'on',
+  'effect',
+  'emit',
+  'get',
+  'isolate',
+  'reflect',
+  'fiber',
+  'loader',
+  '__listeners',
+  '__warnings',
+  '__commands',
+  '__effects',
+  '__skillProviders',
+  '__surfaceTokens',
+])
+
+/**
+ * @param {{ id?: string, name?: string, disabled?: boolean, config?: unknown }} entry
+ * @param {object} [fiber]
+ */
+function makeFiber(entry, fiber) {
+  if (fiber && entry) return { ...fiber, entry }
+  if (fiber) return fiber
+  if (entry) return { entry }
+  return undefined
+}
+
+/**
+ * @param {object[]} entries
+ */
+function makeLoader(entries) {
+  return { entries: () => entries }
+}
+
+/**
+ * @param {object} ctx
+ * @returns {Record<string, Scope>}
+ */
+function scopesOf(ctx) {
+  return VIEW_SCOPES.get(ctx) ?? Object.create(null)
+}
+
+/**
+ * @param {object} ctx
+ * @param {string} name
+ * @returns {Scope | undefined}
+ */
+function findScope(ctx, name) {
+  const scopes = scopesOf(ctx)
+  return name in scopes ? scopes[name] : undefined
+}
+
+/**
+ * @param {{ providers: Map<string, unknown>, labelScopes: Map<unknown, Map<string, Scope>> }} shared
+ * @param {string} name
+ * @param {unknown} label
+ */
+function scopeForLabel(shared, name, label) {
+  let byName = shared.labelScopes.get(label)
+  if (!byName) {
+    byName = new Map()
+    shared.labelScopes.set(label, byName)
+  }
+  let scope = byName.get(name)
+  if (!scope) {
+    scope = { value: undefined, hasValue: false }
+    byName.set(name, scope)
+  }
+  return scope
+}
+
+/**
+ * @param {object} ctx
+ * @param {{ providers: Map<string, unknown>, labelScopes: Map<unknown, Map<string, Scope>> }} shared
+ */
+function attachViewMethods(ctx, shared) {
+  /** @param {string} name */
+  ctx.get = (name) => {
+    const scope = findScope(ctx, name)
+    if (scope) return scope.hasValue ? scope.value : undefined
+    if (shared.providers.has(name)) return shared.providers.get(name)
+    if (!RESERVED_PROPERTIES.has(name) && name in ctx) return ctx[name]
+    return undefined
+  }
+
+  ctx.isolate = (name, label) => {
+    const parentScopes = scopesOf(ctx)
+    const scopes = Object.create(parentScopes)
+    scopes[name] = label === undefined
+      ? { value: undefined, hasValue: false }
+      : scopeForLabel(shared, name, label)
+    const child = Object.create(ctx)
+    VIEW_SCOPES.set(child, scopes)
+    attachViewMethods(child, shared)
+    return child
+  }
+
+  ctx.reflect = {
+    /** @param {string} name @param {unknown} value */
+    provide: (name, value) => {
+      const scope = findScope(ctx, name)
+      if (scope) {
+        if (scope.hasValue) throw new Error(`service "${name}" has been registered`)
+        scope.value = value
+        scope.hasValue = true
+        return () => {
+          if (scope.hasValue && scope.value === value) {
+            scope.hasValue = false
+            scope.value = undefined
+          }
+        }
+      }
+      if (shared.providers.has(name)) throw new Error(`service "${name}" has been registered`)
+      shared.providers.set(name, value)
+      return () => {
+        if (shared.providers.get(name) === value) shared.providers.delete(name)
+      }
+    },
+  }
+}
+
+/**
+ * Build a cordis-shaped mock context for engine tests.
+ *
+ * @param {{
+ *   tokenMeter?: object,
+ *   llm?: object,
+ *   sessions?: object[] | object,
+ *   sessionProjections?: object,
+ *   skills?: object,
+ *   logger?: object,
+ *   fiber?: object,
+ *   entry?: { id?: string, name?: string, disabled?: boolean, config?: unknown },
+ *   entries?: object[],
+ *   loader?: object,
+ *   surfaceTokens?: number,
+ *   services?: Record<string, unknown>,
+ * }} [options]
+ * @returns {any} a mock ctx with shared state and isolate-aware get/provide
+ */
+export function createMockCtx(options = {}) {
+  /** @type {Map<string, Function[]>} */
+  const listeners = new Map()
+  /** @type {string[]} */
+  const warnings = []
+  /** @type {object[]} */
+  const commands = []
+  /** @type {object[]} */
+  const effects = []
+  /** @type {Function[]} */
+  const skillProviders = []
+  /** @type {Map<string, unknown>} */
+  const providers = new Map()
+  /** @type {Map<unknown, Map<string, Scope>>} */
+  const labelScopes = new Map()
+  const shared = { providers, labelScopes }
+
+  const root = {}
+
+  root.__listeners = listeners
+  root.__warnings = warnings
+  root.__commands = commands
+  root.__effects = effects
+  root.__skillProviders = skillProviders
+  root.__surfaceTokens = options.surfaceTokens ?? 100000
+
+  root.on = (event, handler) => {
+    let handlers = listeners.get(event)
+    if (!handlers) {
+      handlers = []
+      listeners.set(event, handlers)
+    }
+    handlers.push(handler)
+    return () => {
+      const list = listeners.get(event)
+      if (!list) return
+      const index = list.indexOf(handler)
+      if (index !== -1) list.splice(index, 1)
+    }
+  }
+
+  root.emit = (event, ...args) => {
+    const handlers = listeners.get(event)
+    if (!handlers) return
+    for (const handler of [...handlers]) handler(...args)
+  }
+
+  root.effect = (factory, label) => {
+    const result = factory()
+    /** @type {Function[]} */
+    const disposers = []
+    if (result && typeof result.next === 'function') {
+      let step = result.next()
+      while (!step.done) {
+        if (typeof step.value === 'function') disposers.push(step.value)
+        step = result.next()
+      }
+    } else if (typeof result === 'function') {
+      disposers.push(result)
+    }
+    /** @type {{ label: string | undefined, disposers: Function[], disposed: boolean, dispose: () => void }} */
+    const record = {
+      label,
+      disposers,
+      disposed: false,
+      dispose: () => {},
+    }
+    record.dispose = () => {
+      if (record.disposed) return
+      record.disposed = true
+      for (const dispose of disposers) dispose()
+    }
+    effects.push(record)
+    return record.dispose
+  }
+
+  root.commands = {
+    /** @param {any} command */
+    register(command) {
+      commands.push(command)
+      return () => {
+        const index = commands.indexOf(command)
+        if (index !== -1) commands.splice(index, 1)
+      }
+    },
+  }
+
+  root.logger = options.logger ?? {
+    info: () => {},
+    warn: (/** @type {unknown} */ text) => { warnings.push(String(text)) },
+  }
+
+  if (options.tokenMeter) {
+    root.tokenMeter = options.tokenMeter
+  } else {
+    root.tokenMeter = {
+      estimateMessage: () => 0,
+      measure: () => ({ surfaceTokens: root.__surfaceTokens }),
+    }
+  }
+
+  if (options.skills) {
+    root.skills = options.skills
+  } else {
+    root.skills = {
+      /** @param {Function} provider */
+      registerProvider(provider) {
+        skillProviders.push(provider)
+        return () => {
+          const index = skillProviders.indexOf(provider)
+          if (index !== -1) skillProviders.splice(index, 1)
+        }
+      },
+    }
+  }
+
+  root.sessionProjections = options.sessionProjections ?? {
+    register: () => () => {},
+  }
+
+  if (options.sessions !== undefined) {
+    root.sessions = Array.isArray(options.sessions)
+      ? { list: () => /** @type {object[]} */ (options.sessions) }
+      : options.sessions
+  }
+
+  if (options.llm !== undefined) root.llm = options.llm
+
+  const fiber = makeFiber(options.entry ?? /** @type {any} */ (undefined), options.fiber)
+  if (fiber !== undefined) root.fiber = fiber
+
+  if (options.loader !== undefined) root.loader = options.loader
+  else if (options.entries !== undefined) root.loader = makeLoader(options.entries)
+
+  if (options.services) Object.assign(root, options.services)
+
+  VIEW_SCOPES.set(root, Object.create(null))
+  attachViewMethods(root, shared)
+  return root
+}
+
+// ---------------------------------------------------------------------------
+// Observation helpers (the mock state is also exposed as `__listeners`,
+// `__warnings`, `__commands`, `__effects`, `__skillProviders` on the ctx).
+
+/**
+ * Registered listener functions for one event, in registration order.
+ *
+ * @param {any} ctx
+ * @param {string} event
+ * @returns {Function[]}
+ */
+export function listListeners(ctx, event) {
+  const handlers = ctx.__listeners?.get(event)
+  return handlers ? [...handlers] : []
+}
+
+/**
+ * Invoke every listener registered for `event` (no waterfall semantics).
+ *
+ * @param {any} ctx
+ * @param {string} event
+ * @param {...unknown} args
+ */
+export function emit(ctx, event, ...args) {
+  for (const handler of listListeners(ctx, event)) handler(...args)
+}
+
+/**
+ * Effect records registered through `ctx.effect()`.
+ *
+ * @param {any} ctx
+ * @param {{ active?: boolean }} [options]
+ * @returns {Array<{ label: string | undefined, disposers: Function[], disposed: boolean, dispose: () => void }>}
+ */
+export function listEffects(ctx, options = {}) {
+  const effects = ctx.__effects ?? []
+  return options.active ? effects.filter((/** @type {any} */ effect) => !effect.disposed) : [...effects]
+}
+
+/**
+ * Commands registered through `ctx.commands.register()`.
+ *
+ * @param {any} ctx
+ * @returns {any[]}
+ */
+export function listCommands(ctx) {
+  return [...(ctx.__commands ?? [])]
+}
