@@ -567,3 +567,50 @@ test('checkpoint predicate resolves through the package ./checkpoint subpath', a
   assert.equal(checkpointModule.isCompactCheckpointSource(/** @type {any} */ ({ kind: 'compact-checkpoint', compactionId: 'c1' })), true)
   assert.equal(checkpointModule.isCompactCheckpointSource({ kind: 'user' }), false)
 })
+
+test('summarizeDeterministically rejects non-object message elements with their index', () => {
+  const cases = [
+    { message: null, type: 'null' },
+    { message: 42, type: '42' },
+    { message: [{ type: 'text', text: 'block list instead of message' }], type: '[' },
+  ]
+  for (const { message, type } of cases) {
+    assert.throws(
+      () => summarizeDeterministically({ messages: /** @type {any} */ ([user('hi'), user('ok'), message]) }, dcp),
+      (/** @type {any} */ error) =>
+        error instanceof TypeError
+        && error.message.includes('messages[2]')
+        && error.message.includes('object')
+        && error.message.includes(type),
+      `element ${JSON.stringify(message)} at index 2 must throw TypeError`,
+    )
+  }
+})
+
+test('summarizeDeterministically rejects messages without an array content field', () => {
+  const missingContent = { id: 'm', role: 'user', source: { kind: 'user' } }
+  assert.throws(
+    () => summarizeDeterministically({ messages: /** @type {any} */ ([user('hi'), user('ok'), missingContent]) }, dcp),
+    (/** @type {any} */ error) =>
+      error instanceof TypeError
+      && error.message.includes('messages[2].content')
+      && error.message.includes('array')
+      && error.message.includes('undefined'),
+    'missing content must throw TypeError naming messages[2].content',
+  )
+  const stringContent = { id: 'm', role: 'assistant', content: 'plain string', source: { kind: 'model' } }
+  assert.throws(
+    () => summarizeDeterministically({ messages: /** @type {any} */ ([stringContent]) }, dcp),
+    (/** @type {any} */ error) =>
+      error instanceof TypeError
+      && error.message.includes('messages[0].content')
+      && error.message.includes('array')
+      && error.message.includes('"plain string"'),
+    'string content must throw TypeError naming messages[0].content',
+  )
+})
+
+test('summarizeDeterministically still accepts valid messages and empty input after element checks', () => {
+  assert.equal(summarizeDeterministically({ messages: [] }, dcp).summary[0].text, '')
+  assert.equal(summarizeDeterministically({ messages: [user('hi')] }, dcp).provider, 'dsh-dcp')
+})
