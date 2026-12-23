@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DcpEngine } from '../lib/index.js'
+import { DcpEngine, __test } from '../lib/index.js'
 import { DCP_MODE_EVENT, DCP_MODE_ERROR_CODES, DcpModeError } from '../lib/mode.js'
 import { createMockCtx, listEffects } from './helpers/mock-ctx.js'
 
@@ -559,4 +559,54 @@ test('file fallback: preserves a 0600 file mode and keeps a symlinked patch inta
   assert.equal(readFileSync(real, 'utf8'), SETUP_PATCH_MANUAL, 'real file updated')
   assert.equal(existsSync(`${real}.bak.dsh-dcp`), true, 'rolling backup sits next to the real file')
   assert.equal(existsSync(`${link}.bak.dsh-dcp`), false)
+})
+
+test('file fallback: a rolled-back patch write logs a warn naming the file and backup', async (t) => {
+  const home = makeTempHome(t)
+  const file = writeHomePatch(home)
+  const backup = join(home, BACKUP_NAME)
+  const warnings = []
+  const logger = { info: () => {}, warn: (message) => warnings.push(String(message)) }
+  const ctx = engineCtx({ services: { settings: refusingSettings().service }, logger })
+  new DcpEngine(ctx, { mode: { get: () => 'auto' } })
+  const api = ctx.get('dshDcp')
+  t.after(() => __test.setPatchModeWriter())
+  __test.setPatchModeWriter(() => ({
+    persisted: false,
+    file,
+    source: 'home',
+    reason: 'mode write verification failed: the written patch does not read back as the target mode',
+    backup,
+    rolledBack: true,
+    restored: true,
+  }))
+
+  const result = await api.setMode('manual')
+  assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: false, reason: 'not-writable' })
+  assert.equal(warnings.length, 1)
+  assert.ok(warnings[0].includes(file), 'warn names the patch file')
+  assert.ok(warnings[0].includes(backup), 'warn names the backup')
+  assert.match(warnings[0], /could not persist mode in .*: .*; the original file was restored from .*\.$/)
+})
+
+test('file fallback: a missing warn logger never breaks a rolled-back write', async (t) => {
+  const home = makeTempHome(t)
+  const file = writeHomePatch(home)
+  const logger = { info: () => {} }
+  const ctx = engineCtx({ services: { settings: refusingSettings().service }, logger })
+  new DcpEngine(ctx, { mode: { get: () => 'auto' } })
+  const api = ctx.get('dshDcp')
+  t.after(() => __test.setPatchModeWriter())
+  __test.setPatchModeWriter(() => ({
+    persisted: false,
+    file,
+    source: 'home',
+    reason: 'mode write verification failed',
+    backup: join(home, BACKUP_NAME),
+    rolledBack: true,
+    restored: true,
+  }))
+
+  const result = await api.setMode('manual')
+  assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: false, reason: 'not-writable' })
 })
