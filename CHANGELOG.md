@@ -3,6 +3,11 @@
 All notable changes to dsh-dcp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.17.2] - 2026-12-23
+
+### Fixed
+- Align `lib/ui-surface.js` with `@aiwayds/dsh-ui-protocol` v1 (`registerStatus`/`registerPanel`/`updatePanel`/`openPanel`, `type: 'tabs' | 'kv' | 'table' | 'text'`, `SurfaceTone`).
+
 ## [0.17.1] - 2026-12-23
 
 ### Added
