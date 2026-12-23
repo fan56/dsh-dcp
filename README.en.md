@@ -108,22 +108,28 @@ Both paths write the same shape: the stock `compaction-basic` stays loaded with 
 The `mode` config key (default `auto`) is the master gate for dsh-dcp's four automatic triggers (pressure, overflow recovery, round interval, model switch); it is volatile and hot-switchable:
 
 - **`auto`**: all four automatic triggers run as usual.
-- **`manual`**: all four automatic triggers are off; only manual `/dcp compact` remains (`/dcp prune` and `/dcp set` still work); `/compact` is unaffected (it belongs to the official engine). Entering `manual` logs `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`; switching back to `auto` logs `automatic compaction resumed`.
-- **Session switch**: `/dcp set mode manual` / `/dcp set mode auto` (also `手动` / `自动`) changes this run only, without writing config; `/dcp status` shows `auto: off (mode: manual; /dcp compact still works)` in `manual` (Chinese `自动压缩：关（mode: manual；/dcp compact 仍可用）`).
-- Similar in effect to the inherited base-class `auto: false`, except `mode` is volatile: saving it in the panel or calling `setMode` hot-switches without remounting.
-- **Persistence limitation**: when dsh-dcp is mounted only in the home patch (the default target of `npx dsh-dcp-setup`) or a command-line overlay, the host refuses programmatic config writes, so `setMode` returns `persisted: false, reason: 'not-writable'` and the change lasts this run only; to persist, install as a bundle or run `npx dsh-dcp-setup --profile <name>`. See [docs/mode-interface.en.md](docs/mode-interface.en.md).
+- **`manual`**: all four automatic triggers are off; only manual `/dcp compact` remains (`/dcp prune` and `/dcp set` still work); `/compact` is unaffected (it belongs to the official engine). Entering `manual` (including a config that is already `manual` at startup) logs `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`; switching back to `auto` later logs `automatic compaction resumed`. The coexistence `coexist.pauseReason` reports `manual` when `manual` and another engine both hold (`manual` wins).
+- **Session switch**: `/dcp set mode manual` / `/dcp set mode auto` (also `手动` / `自动`, case-insensitive) changes this run only, without writing config, and that run value **survives saves of other config keys** (other `/dcp set` keys are reset by a later config save — existing behavior); the config line of `/dcp status` includes `mode=<current value>`, and `manual` shows `auto: off (mode: manual; /dcp compact still works)` (Chinese `自动压缩：关（mode: manual；/dcp compact 仍可用）`). `setMode()` accepts only lowercase `'auto'` / `'manual'`.
+- Similar in effect to the inherited base-class `auto: false`, except `mode` is volatile: saving it in the panel or calling `setMode` hot-switches without remounting the engine.
+- **Persistence limitation**: when dsh-dcp is mounted only in the home patch (the default target of `npx dsh-dcp-setup`) or a command-line overlay, the host refuses programmatic config writes, so `setMode` returns `persisted: false, reason: 'not-writable'` and the change lasts this run only (as an override that survives saves of other keys); to persist, install as a bundle or run `npx dsh-dcp-setup --profile <name>`. See [docs/mode-interface.en.md](docs/mode-interface.en.md).
 
 ## For plugin authors: the `dshDcp` service
 
 dsh-dcp exposes a switch interface on the entry ctx so other plugins can read and switch `mode`:
 
 ```js
-const dsh = ctx.get('dshDcp')
-if (dsh) await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+// Do not fetch ctx.get('dshDcp') once in your load function and hold it
+// (dsh-dcp may not be loaded yet); use dependency injection, or fetch
+// ctx.get('dshDcp') lazily at each use.
+ctx.inject(['dshDcp'], (ctx) => {
+  const dsh = ctx.dshDcp
+  const mode = dsh.getMode() // 'auto' | 'manual'
+  // await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+})
 ```
 
-- Service shape: `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; log the result according to `persisted` and restore in the `ctx.effect` cleanup.
-- Event `dsh-dcp/mode` (`(mode, previous, { persisted, reason })`); error codes `invalid-mode` / `conflict` / `not-writable` / `not-loaded`; import constants and types from `@aiwayds/dsh-dcp/mode`.
+- Service shape: `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; `setMode` calls on one engine are serialized (the last call wins) and never remount the engine; invalid options/mode throw `invalid-options` / `invalid-mode`, unloading mid-save throws `not-loaded` (do not swallow it); log the result according to `persisted` and restore in the `ctx.effect` cleanup.
+- Event `dsh-dcp/mode` (`(mode, previous, { persisted, reason? })`, `reason` present only when not persisted); error codes `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`; import constants and types from `@aiwayds/dsh-dcp/mode`.
 - Full contract, options, error codes, examples and known limitations: [docs/mode-interface.en.md](docs/mode-interface.en.md).
 
 ## Turn it on

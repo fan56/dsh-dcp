@@ -11,7 +11,7 @@ dsh（DeepSeek Harness）的确定性上下文压缩后端：压缩不调 LLM、
 - **中文友好。** 用户原话、路径、命令、报错逐字保留，不转写英文；token 按 CJK 真实密度（约 2 字符/token）计价，不沿用宿主的 4 字符/token。
 - **继承官方全部安全机制。** 压力触发、保留尾巴、事务锁、tool-pairing 都是 dsh 官方实现；检查点格式与官方互相兼容。
 - **五类触发。** 压力、溢出恢复、轮数（默认每 50 条 assistant message）、模型切换、手动——自动触发的每一类对 subagent 会话独立计数、独立触发。
-- **一个 `/dcp` 命令。** 裸 `/dcp` 立即压缩；`/dcp status` 看配置、统计与省下的 token；`/dcp set` 会话内调十二个参数。
+- **一个 `/dcp` 命令。** 裸 `/dcp` 立即压缩；`/dcp status` 看配置、统计与省下的 token；`/dcp set` 会话内调十八个参数。
 - **自动压缩模式。** `mode` = `auto` / `manual`（`volatile` 可热切换）：`manual` 关闭全部四类自动触发，只保留手动 `/dcp compact`；`/compact` 不受影响。
 - **问 agent 就能调参。** 随包内置 `dsh-dcp-config` skill，让 agent"调一下压缩"时自动加载交互式调参向导。
 

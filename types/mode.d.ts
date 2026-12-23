@@ -5,7 +5,15 @@
 
 export type DcpMode = 'auto' | 'manual'
 
-export type DcpModeErrorCode = 'invalid-mode' | 'conflict' | 'not-writable' | 'not-loaded'
+export type DcpModeErrorCode =
+  | 'invalid-mode'
+  | 'invalid-options'
+  | 'conflict'
+  | 'not-writable'
+  | 'not-loaded'
+
+/** Why a `setMode` call was not persisted; present only when `persisted` is `false`. */
+export type DcpModeReason = 'not-requested' | 'not-writable'
 
 export declare const DCP_MODES: readonly DcpMode[]
 
@@ -32,6 +40,7 @@ export declare const DCP_MODE_REASONS: Readonly<{
 
 export declare const DCP_MODE_ERROR_CODES: Readonly<{
   invalidMode: 'invalid-mode'
+  invalidOptions: 'invalid-options'
   conflict: 'conflict'
   notWritable: 'not-writable'
   notLoaded: 'not-loaded'
@@ -43,25 +52,94 @@ export declare class DcpModeError extends Error {
   detail: string | undefined
 }
 
+/**
+ * Validate a mode value and return it as a `DcpMode`. Case-sensitive: only
+ * the lowercase literals `'auto'` and `'manual'` are accepted (`/dcp set mode`
+ * accepts more; see `docs/mode-interface.md`). Throws `DcpModeError` with
+ * `code === 'invalid-mode'` for anything else.
+ */
 export declare function parseDcpMode(value: unknown): DcpMode
 
 export interface DcpModeSetOptions {
-  /** Revision from the host settings descriptor; mismatches reject with `conflict`. */
+  /**
+   * Revision of the host settings namespace, from `settings.describe()`.
+   * Must be a non-negative integer; a mismatch rejects with `conflict` before
+   * memory is touched. Ignored when `persist` is `false`.
+   */
   expectedRevision?: number
-  /** `true` (default) persist; `false` in-memory only; `'required'` reject unless persisted. */
+  /**
+   * `true` (default) persists through the host settings service; `false`
+   * changes this run only (sets the run-scoped override and ignores
+   * `expectedRevision`); `'required'` persists or throws `not-writable` and
+   * rolls back. Any other value rejects with `invalid-options`.
+   */
   persist?: boolean | 'required'
 }
 
 export interface DcpModeSetResult {
+  /** Mode in effect after the call. */
   mode: DcpMode
+  /** Mode before the call, as read inside the engine's serialized queue. */
   previous: DcpMode
+  /** Whether the host configuration was written. */
   persisted: boolean
-  reason?: string
+  /** Present only when `persisted` is `false`. */
+  reason?: DcpModeReason
+  /** The namespace's new revision after a successful write; present only when `persisted` is `true`. */
   revision?: number
 }
 
+/** Third argument of the `dsh-dcp/mode` event. */
+export interface DcpModeEventInfo {
+  persisted: boolean
+  /** Present only when `persisted` is `false`. */
+  reason?: DcpModeReason
+}
+
 export interface DshDcpService {
+  /** Package version of dsh-dcp. */
   readonly version: string
+  /**
+   * Current in-memory mode. Reflects a successful `setMode` as soon as memory
+   * is updated (before persistence finishes); also changes when `/dcp set mode`
+   * or a host config hot update changes the mode.
+   */
   getMode(): DcpMode
+  /**
+   * Change the mode. The engine instance and this service object stay the
+   * same across calls: `setMode` never remounts the engine and never rewrites
+   * the host's effective config object; persistence only goes through
+   * `settings.mutate`, synced by the host hot-update mechanism, so consecutive
+   * calls never report `not-loaded` while the engine stays loaded.
+   *
+   * Calls on one engine are serialized: they run one after another in call
+   * order, the last call wins, `previous` is the value read inside the queue,
+   * and a rollback runs only while memory still holds this call's value.
+   *
+   * Memory changes first (`getMode()` reflects the new value immediately). On
+   * a persistence failure: `persist: 'required'` throws `not-writable` and
+   * rolls back; the default keeps the in-memory change and returns
+   * `{ persisted: false, reason: 'not-writable' }`.
+   *
+   * `persist: false`, the not-writable fallback and `/dcp set mode` set a
+   * run-scoped override that survives saves of other config keys; it is
+   * cleared by a successful persisted `setMode` or when the file's `mode` is
+   * changed elsewhere. A request for the mode already in effect still runs
+   * (idempotent write; the event has `previous === mode`).
+   *
+   * Options: `options` is an object or omitted; `persist` is
+   * `true | false | 'required'` (default `true`); `expectedRevision` is a
+   * non-negative integer (ignored when `persist: false`). Violations throw
+   * `DcpModeError` with `code === 'invalid-options'`. If the engine unloads
+   * while a save is in flight, memory is not changed and no event is emitted;
+   * a write that already succeeded returns normally, otherwise the normal
+   * failure rules apply.
+   *
+   * Errors: `DcpModeError` with `code` one of `'invalid-mode'`,
+   * `'invalid-options'`, `'conflict'`, `'not-writable'`, `'not-loaded'`.
+   * Emits `dsh-dcp/mode` on the entry ctx with `(mode, previous, info)`, where
+   * `info` is a {@link DcpModeEventInfo} (`reason` present only when not
+   * persisted).
+   */
   setMode(mode: DcpMode, options?: DcpModeSetOptions): Promise<DcpModeSetResult>
 }

@@ -108,22 +108,27 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 `mode` 配置键（默认 `auto`）是四类自动触发（压力、溢出恢复、轮数、模型切换）的总闸门，`volatile`，可热切换：
 
 - **`auto`**：四类自动触发照常工作。
-- **`manual`**：四类自动触发全部关闭，只保留手动 `/dcp compact`（`/dcp prune`、`/dcp set` 照常）；`/compact` 不受影响（它归官方引擎）。进入 `manual` 日志打一行 `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`；切回 `auto` 打 `automatic compaction resumed`。
-- **会话内切换**：`/dcp set mode manual` / `/dcp set mode auto`（也接受 `/dcp set mode 手动`、`/dcp set mode 自动`），只改本次运行，不改配置；`/dcp status` 在 `manual` 时显示 `自动压缩：关（mode: manual；/dcp compact 仍可用）`（英文 `auto: off (mode: manual; /dcp compact still works)`）。
-- 与继承自基类的 `auto: false` 效果相近，区别是 `mode` 为 `volatile`：面板保存或 `setMode` 即可热切换，无需重挂载。
-- **持久化限制**：dsh-dcp 只挂在 home patch（`npx dsh-dcp-setup` 不带参数的默认目标）或命令行 overlay 时，宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`，只改本次运行；要持久化请用 bundle 安装或 `npx dsh-dcp-setup --profile <名字>`。详见 [docs/mode-interface.md](docs/mode-interface.md)。
+- **`manual`**：四类自动触发全部关闭，只保留手动 `/dcp compact`（`/dcp prune`、`/dcp set` 照常）；`/compact` 不受影响（它归官方引擎）。进入 `manual`（含启动时配置已是 `manual`）日志打一行 `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`；之后切回 `auto` 打一行 `automatic compaction resumed`。让位状态 `coexist.pauseReason` 在 `manual` 与别的引擎同时成立时报 `manual`（manual 优先）。
+- **会话内切换**：`/dcp set mode manual` / `/dcp set mode auto`（也接受 `/dcp set mode 手动`、`/dcp set mode 自动`，不区分大小写），只改本次运行，不改配置，且这个本次运行值**活过别的配置键的保存**（其它 `/dcp set` 键会被之后的配置保存重置，是既有行为）；`/dcp status` 的配置行含 `mode=<当前值>`，在 `manual` 时显示 `自动压缩：关（mode: manual；/dcp compact 仍可用）`（英文 `auto: off (mode: manual; /dcp compact still works)`）。`setMode()` 只接受小写 `'auto'` / `'manual'`。
+- 与继承自基类的 `auto: false` 效果相近，区别是 `mode` 为 `volatile`：面板保存或 `setMode` 即可热切换，不重挂载引擎。
+- **持久化限制**：dsh-dcp 只挂在 home patch（`npx dsh-dcp-setup` 不带参数的默认目标）或命令行 overlay 时，宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`，只改本次运行（作为活过别的键保存的覆盖值）；要持久化请用 bundle 安装或 `npx dsh-dcp-setup --profile <名字>`。详见 [docs/mode-interface.md](docs/mode-interface.md)。
 
 ## 给插件作者：`dshDcp` 服务
 
 dsh-dcp 在入口 ctx 暴露切换接口，其它插件可读取并切换 `mode`：
 
 ```js
-const dsh = ctx.get('dshDcp')
-if (dsh) await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+// 加载函数里不要同步 ctx.get('dshDcp') 一次就长期持有（此时 dsh-dcp 可能还没加载）；
+// 用依赖注入，或每次使用时再延迟 ctx.get('dshDcp')。
+ctx.inject(['dshDcp'], (ctx) => {
+  const dsh = ctx.dshDcp
+  const mode = dsh.getMode() // 'auto' | 'manual'
+  // await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+})
 ```
 
-- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；切换后按返回的 `persisted` 记录结果，退出时用 `ctx.effect` 恢复。
-- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason })`）；错误码 `invalid-mode` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
+- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；同一引擎上的 `setMode` 调用串行化（后调用生效）、不重挂载引擎，选项/模式不合法抛 `invalid-options` / `invalid-mode`，保存途中卸载抛 `not-loaded`（不要吞错）；切换后按返回的 `persisted` 记录结果，退出时用 `ctx.effect` 恢复。
+- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason? })`，`reason` 只在未持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
 - 完整契约、选项、错误码、示例与已知限制：[docs/mode-interface.md](docs/mode-interface.md)。
 
 ## 开启

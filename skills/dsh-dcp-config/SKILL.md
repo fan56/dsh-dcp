@@ -1,6 +1,6 @@
 ---
 name: dsh-dcp-config
-description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南。凡涉及上下文压缩、/dcp 命令、压缩调参（阈值/剪枝/保护规则/密度/语言/轮数触发/模型切换），或要配置 dcp 时先读本指南：裸 /dcp 即压缩、支持中文子命令（压缩/剪枝/上下文/状态/帮助/设置）与 /dcp set 十七个可调键、Web/Desktop 左侧栏 DCP 压缩入口的可视化配置（三 tab，volatile 热更新；插件页仅包详情不含配置）、持久化到 cordis.patch.yml 挂载块 config: 段（dsh-dcp-setup 管理）、ask_user_question 调参向导、五类触发（压力/溢出/轮数/模型切换/手动）、subagent 会话独立计数生效。触发词：dcp、压缩、剪枝、compaction、上下文超限、摘要、thresholdRatio、roundInterval、onModelSwitch、pruneBeforeCompact、protectedFilePatterns。"
+description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南。凡涉及上下文压缩、/dcp 命令、压缩调参（阈值/剪枝/保护规则/密度/语言/轮数触发/模型切换），或要配置 dcp 时先读本指南：裸 /dcp 即压缩、支持中文子命令（压缩/剪枝/上下文/状态/帮助/设置）与 /dcp set 十八个可调键（含 mode 自动/手动模式）、Web/Desktop 左侧栏 DCP 压缩入口的可视化配置（三 tab，volatile 热更新；插件页仅包详情不含配置）、持久化到 cordis.patch.yml 挂载块 config: 段（dsh-dcp-setup 管理）、ask_user_question 调参向导、五类触发（压力/溢出/轮数/模型切换/手动）、subagent 会话独立计数生效。触发词：dcp、压缩、剪枝、compaction、上下文超限、摘要、thresholdRatio、roundInterval、onModelSwitch、pruneBeforeCompact、protectedFilePatterns。"
 ---
 
 # dsh-dcp 使用指南（确定性上下文压缩）
@@ -57,9 +57,9 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 | `notice` | `false` | 压缩后在会话追加一行通知（默认关闭；`/dcp set notice on` 或配置 `notice: true` 开启） |
 | `onModelSwitch` | `notice` | 模型切换后：`notice` 提醒执行 `/dcp compact`；`auto` 下一个空闲点自动压缩；`off` 关闭 |
 | `modelSwitchMinTokens` | 32768 | 模型切换提醒/自动压缩的上下文下限（宿主 tokenMeter 实测）：不足则忽略该次切换；`0` 关闭此门 |
-| `mode` | `auto` | 自动压缩总闸门，`volatile` 可热切换：`manual` 关闭四类自动触发（压力/溢出/轮数/模型切换），只保留手动 `/dcp compact`；`/compact` 不受影响。`/dcp set mode manual\|auto`（或 `手动`/`自动`）只改本次运行；持久化写 `config: { mode: manual }` 或用 Web/Desktop 面板 |
+| `mode` | `auto` | 自动压缩总闸门，`volatile` 可热切换：`manual` 关闭四类自动触发（压力/溢出/轮数/模型切换），只保留手动 `/dcp compact`；`/compact` 不受影响。`/dcp set mode manual\|auto`（也接受 `手动`/`自动`，不区分大小写）只改本次运行，且这个本次运行值活过别的键的保存；持久化写 `config: { mode: manual }` 或用 Web/Desktop 面板 |
 
-- 别的插件想切换 `mode` 时用 `dshDcp` 服务（`ctx.get('dshDcp')` → `getMode()` / `setMode(mode, { expectedRevision?, persist? })`，事件 `dsh-dcp/mode`，类型导出 `@aiwayds/dsh-dcp/mode`，见 `docs/mode-interface.md`）；条目只挂在 home patch 或命令行 overlay 时宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`，持久化请用 bundle 或 `npx dsh-dcp-setup --profile <名字>`。
+- 别的插件想切换 `mode` 时用 `dshDcp` 服务（在加载函数里不要同步 `ctx.get('dshDcp')` 一次后长期持有，用 `ctx.inject(['dshDcp'], …)` 或使用时延迟取 → `getMode()` / `setMode(mode, { expectedRevision?, persist? })`，同一引擎串行化、不重挂载引擎，错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`，事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason? })`），类型导出 `@aiwayds/dsh-dcp/mode`，见 `docs/mode-interface.md`）；条目只挂在 home patch 或命令行 overlay 时宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`，持久化请用 bundle 或 `npx dsh-dcp-setup --profile <名字>`。
 
 转发上游 compaction-basic 的策略键：`thresholdRatio`（上游默认 0.8；**本插件 bundle 挂载默认 0.7**，中文场景建议 0.7）、`retainRatio`、`retainTokens`、`maxTokens`、`summarizationProvider`、`summarizationModel`、`compactionRetries`、`maxOverflowRetries`、`modelPolicies`、`auto`。
 
