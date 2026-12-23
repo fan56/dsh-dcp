@@ -1,37 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { planPatch, planRemoval, mountBlock, isMounted, hasEntry, backupStamp, backupPath, findBundledProfiles, findReplacementMount } from '../lib/setup.js'
-
-const require = createRequire(import.meta.url)
-
-/** Load the host closure's YAML parser (duplicate keys are an error). */
-function loadHostYaml() {
-  let closureRequire
-  try {
-    const entry = require.resolve('@deepseek-ai/dsh-compaction-basic')
-    closureRequire = createRequire(entry)
-  } catch {
-    closureRequire = require
-  }
-  for (const id of ['yaml', 'js-yaml']) {
-    try {
-      return closureRequire(id)
-    } catch { /* try next */ }
-  }
-  throw new Error('no YAML parser reachable from @deepseek-ai/dsh-compaction-basic')
-}
+import { loadHostYaml, parseYamlStrict } from './helpers/host-yaml.mjs'
 
 const hostYaml = loadHostYaml()
-
-function parseYamlStrict(text) {
-  if (typeof hostYaml.parse === 'function') return hostYaml.parse(text, { uniqueKeys: true })
-  if (typeof hostYaml.load === 'function') return hostYaml.load(text)
-  throw new Error('unsupported YAML parser shape')
-}
+const NO_HOST_YAML = 'dsh closure not linked; runs in CI'
 
 const NAME = '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js'
 
@@ -364,12 +340,19 @@ test('planRemoval removes the migrated block cleanly', () => {
 
 const OFFICIAL = "'@deepseek-ai/dsh-compaction-basic'"
 
-test('migration merges auto: false into an existing config block and parses as valid YAML', () => {
+test('migration merges auto: false into an existing config block and parses as valid YAML', (t) => {
   const text = `# mine\n\n# dsh-dcp — deterministic compaction backend (added by @aiwayds/dsh-dcp setup).\n- id: compaction-basic\n  name: ${OFFICIAL}\n  config:\n    thresholdRatio: 0.9\n    retainRatio: 0.4\n  disabled: true\n- insert:\n    - id: dsh-dcp\n      name: ${NAME}\n`
   const plan = planPatch(text, { name: NAME })
   assert.equal(plan.action, 'migrate')
   assert.ok(!('block' in plan))
-  const doc = parseYamlStrict(plan.text)
+  assert.ok(plan.text.includes('  config:\n    auto: false\n    thresholdRatio: 0.9\n    retainRatio: 0.4\n- insert:'))
+  assert.ok(plan.text.startsWith('# mine\n'))
+  assert.ok(plan.text.includes('dsh-dcp'))
+  if (!hostYaml) {
+    t.skip(NO_HOST_YAML)
+    return
+  }
+  const doc = parseYamlStrict(hostYaml, plan.text)
   assert.ok(Array.isArray(doc))
   const official = doc.find((entry) => entry && entry.id === 'compaction-basic')
   assert.ok(official, 'official entry survived')
@@ -377,16 +360,17 @@ test('migration merges auto: false into an existing config block and parses as v
   assert.equal(official.config.thresholdRatio, 0.9)
   assert.equal(official.config.retainRatio, 0.4)
   assert.ok(!('disabled' in official), 'disabled key removed')
-  assert.ok(plan.text.includes('  config:\n    auto: false\n    thresholdRatio: 0.9\n    retainRatio: 0.4\n- insert:'))
-  assert.ok(plan.text.startsWith('# mine\n'))
-  assert.ok(plan.text.includes('dsh-dcp'))
 })
 
-test('migration merges auto: false when disabled appears before the config block', () => {
+test('migration merges auto: false when disabled appears before the config block', (t) => {
   const text = `\n# dsh-dcp — deterministic compaction backend (added by @aiwayds/dsh-dcp setup).\n- id: compaction-basic\n  name: ${OFFICIAL}\n  disabled: true # old switch\n  config:\n    thresholdRatio: 0.85\n- insert:\n    - id: dsh-dcp\n      name: ${NAME}\n`
   const plan = planPatch(text, { name: NAME })
   assert.equal(plan.action, 'migrate')
-  const official = parseYamlStrict(plan.text).find((entry) => entry && entry.id === 'compaction-basic')
+  if (!hostYaml) {
+    t.skip(NO_HOST_YAML)
+    return
+  }
+  const official = parseYamlStrict(hostYaml, plan.text).find((entry) => entry && entry.id === 'compaction-basic')
   assert.equal(official.config.auto, false)
   assert.equal(official.config.thresholdRatio, 0.85)
   assert.ok(!('disabled' in official))
@@ -425,7 +409,7 @@ test('migration skips a config key with no sub-keys with a manual-fix note', () 
 
 // ---- S1: old setup blocks that cannot be auto-migrated get a clear warning ----
 
-test('migration recognises disabled with a trailing comment and quoted/yes values', () => {
+test('migration recognises disabled with a trailing comment and quoted/yes values', (t) => {
   for (const disabledLine of [
     '  disabled: true # off for dcp',
     "  disabled: 'true'",
@@ -437,10 +421,12 @@ test('migration recognises disabled with a trailing comment and quoted/yes value
     const plan = planPatch(text, { name: NAME })
     assert.equal(plan.action, 'migrate', disabledLine)
     assert.ok(!plan.note, 'a successful migration has no disabled-entry note')
-    const official = parseYamlStrict(plan.text).find((entry) => entry && entry.id === 'compaction-basic')
+    if (!hostYaml) continue
+    const official = parseYamlStrict(hostYaml, plan.text).find((entry) => entry && entry.id === 'compaction-basic')
     assert.equal(official.config.auto, false, disabledLine)
     assert.ok(!('disabled' in official), disabledLine)
   }
+  if (!hostYaml) t.skip(NO_HOST_YAML)
 })
 
 test('planPatch warns when dsh-dcp is mounted but the official entry is still disabled outside the setup block', () => {
@@ -507,18 +493,22 @@ test('planRemoval tolerates CRLF blank lines inside the setup block', () => {
   assert.equal(removal.text, '# mine\r\n- id: after\r\n  name: y\r\n')
 })
 
-test('migration and removal work on a uniformly indented block', () => {
+test('migration and removal work on a uniformly indented block', (t) => {
   const text = `\n# dsh-dcp — deterministic compaction backend (added by @aiwayds/dsh-dcp setup).\n  - id: compaction-basic\n    name: ${OFFICIAL}\n    disabled: true\n  - insert:\n      - id: dsh-dcp\n        name: ${NAME}\n  - id: after\n    name: y\n`
   const plan = planPatch(text, { name: NAME })
   assert.equal(plan.action, 'migrate')
   assert.ok(plan.text.includes('  - id: compaction-basic\n    name: ' + OFFICIAL + '\n    config:\n      auto: false\n  - insert:'))
-  const doc = parseYamlStrict(plan.text)
-  const official = doc.find((entry) => entry && entry.id === 'compaction-basic')
-  assert.equal(official.config.auto, false)
   const removal = planRemoval(plan.text)
   assert.equal(removal.removed, true)
   assert.ok(removal.text.includes('  - id: after\n    name: y'))
   assert.ok(!removal.text.includes('dsh-dcp'))
+  if (!hostYaml) {
+    t.skip(NO_HOST_YAML)
+    return
+  }
+  const doc = parseYamlStrict(hostYaml, plan.text)
+  const official = doc.find((entry) => entry && entry.id === 'compaction-basic')
+  assert.equal(official.config.auto, false)
 })
 
 test('planRemoval distinguishes a missing insert item from unrecognized block content', () => {
