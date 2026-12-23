@@ -35,7 +35,7 @@ function provider(overrides = {}) {
 
 /** Build one synthetic Scan. */
 function scan(partial = {}) {
-  return { mine: [], official: [], others: [], rootActive: null, error: null, ...partial }
+  return { mine: [], official: [], others: [], rootActive: null, rootHeld: null, error: null, ...partial }
 }
 
 /** An impl whose readable config carries `auto` (or no auto key when omitted). */
@@ -159,6 +159,30 @@ test('scanCompactionProviders partitions mine/official/others and surfaces rootA
   assert.equal(result.others.length, 1)
   assert.equal(result.others[0].entryId, 'third')
   assert.equal(result.rootActive, result.official[0])
+  assert.equal(result.rootHeld, result.official[0])
+})
+
+test('scanCompactionProviders matches our own instance by value when the fiber differs', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  const rootScope = Symbol('root')
+  const otherScope = Symbol('isolated')
+  const root = { [kIsolate]: { compaction: rootScope }, reflect: { store: Object.create(null) } }
+  root[kRoot] = root
+
+  const otherFiber = { name: 'Stub', state: 2, entry: { id: 'third', options: { id: 'third', name: 'third-compactor' } } }
+  const selfInstance = { marker: 'self' }
+  root.reflect.store[otherScope] = { name: 'compaction', ctx: { fiber: otherFiber }, value: selfInstance }
+
+  const ownFiber = { name: 'OwnFiber', state: 2, entry: { id: 'dsh-dcp', options: { id: 'dsh-dcp', name: '/x/dsh-dcp' } } }
+  const result = scanCompactionProviders(root, ownFiber, selfInstance)
+  assert.equal(result.error, null)
+  assert.equal(result.mine.length, 1)
+  assert.equal(result.mine[0].key, otherScope)
+  assert.equal(result.others.length, 0)
+  assert.equal(result.official.length, 0)
+  assert.equal(result.rootActive, null)
+  assert.equal(result.rootHeld, null)
 })
 
 test('scan/list tolerate a malformed provider entry and report an unavailable store as error', () => {
@@ -310,7 +334,7 @@ test('decideIsolation keeps root behavior only for an unoccupied replacement mou
   })
 
   const occupied = provider({ entryId: 'compaction-basic', classify: 'official', sameScopeAsRoot: true })
-  assert.deepEqual(decideIsolation({ scan: scan({ rootActive: occupied }), replacement: true }), {
+  assert.deepEqual(decideIsolation({ scan: scan({ rootHeld: occupied }), replacement: true }), {
     isolate: true,
     why: 'root-occupied',
   })
@@ -326,10 +350,67 @@ test('decideIsolation keeps root behavior only for an unoccupied replacement mou
   })
 
   const mine = provider({ entryId: 'dsh-dcp', sameScopeAsRoot: true })
-  assert.deepEqual(decideIsolation({ scan: scan({ mine: [mine], rootActive: mine }), replacement: true }), {
+  assert.deepEqual(decideIsolation({ scan: scan({ mine: [mine], rootHeld: mine }), replacement: true }), {
     isolate: false,
     why: 'replacement-mount',
   })
+})
+
+test('decideIsolation treats a loading or unloading root provider as occupied', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  const rootScope = Symbol('root')
+  const scanAt = (state) => {
+    const root = { [kIsolate]: { compaction: rootScope }, reflect: { store: Object.create(null) } }
+    root[kRoot] = root
+    const fiber = {
+      name: 'ThirdEngine',
+      state,
+      entry: { id: 'third', options: { id: 'third', name: 'third-compactor' } },
+    }
+    root.reflect.store[rootScope] = { name: 'compaction', ctx: { fiber }, value: {} }
+    return scanCompactionProviders(root, undefined)
+  }
+
+  for (const state of [0, 1, 5]) {
+    assert.deepEqual(
+      decideIsolation({ scan: scanAt(state), replacement: true }),
+      { isolate: true, why: 'root-occupied' },
+      `state ${state}`,
+    )
+  }
+
+  for (const state of [3, 4]) {
+    assert.deepEqual(
+      decideIsolation({ scan: scanAt(state), replacement: true }),
+      { isolate: false, why: 'replacement-mount' },
+      `state ${state}`,
+    )
+  }
+})
+
+test('scanCompactionProviders sets rootHeld for occupying states and ignores failed/disposed', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  const rootScope = Symbol('root')
+  const root = { [kIsolate]: { compaction: rootScope }, reflect: { store: Object.create(null) } }
+  root[kRoot] = root
+
+  /** @type {Record<number, string | null>} */
+  const expected = { 0: 'pending', 1: 'loading', 2: 'active', 3: null, 4: null, 5: 'unloading' }
+  for (const [stateKey, name] of Object.entries(expected)) {
+    const state = Number(stateKey)
+    const fiber = {
+      name: 'Engine',
+      state,
+      entry: { id: 'compaction-basic', options: { id: 'compaction-basic', name: OFFICIAL_PACKAGE } },
+    }
+    root.reflect.store = Object.create(null)
+    root.reflect.store[rootScope] = { name: 'compaction', ctx: { fiber }, value: {} }
+    const result = scanCompactionProviders(root, undefined)
+    assert.equal(result.rootHeld === null ? null : result.rootHeld.entryId, name === null ? null : 'compaction-basic', `state ${state}`)
+    assert.equal(result.rootActive === null ? null : result.rootActive.entryId, state === 2 ? 'compaction-basic' : null, `state ${state} active`)
+  }
 })
 
 // ---- officialAutoState ----

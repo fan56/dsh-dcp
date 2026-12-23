@@ -7,6 +7,7 @@ import {
   listEffects,
   listListeners,
 } from './mock-ctx.js'
+import { listCompactionProviders } from '../../lib/coexist.js'
 
 test('isolate: providers are invisible in both directions', () => {
   const root = createMockCtx()
@@ -147,4 +148,49 @@ test('duplicate provide in one scope throws; disposer releases the slot', () => 
   const iso = ctx.isolate('compaction')
   iso.reflect.provide('compaction', { id: 3 })
   assert.notEqual(ctx.get('compaction'), iso.get('compaction'))
+})
+
+test('reflect.store records scope ownership and disposers delete entries', () => {
+  const entry = { id: 'dsh-dcp', options: { id: 'dsh-dcp', name: '/x/dsh-dcp/lib/index.js' } }
+  const ctx = createMockCtx({ fiber: { state: 2, name: 'DcpEngine', entry } })
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  assert.equal(ctx[kRoot], ctx)
+  assert.equal(ctx.fiber.state, 2)
+  assert.equal(ctx.fiber.name, 'DcpEngine')
+  assert.deepEqual(ctx.fiber.entry, entry)
+
+  const iso = ctx.isolate('compaction')
+  assert.equal(iso.fiber, ctx.fiber, 'isolated child shares the parent fiber')
+  assert.equal(iso[kRoot], ctx, 'isolated child shares the root symbol')
+
+  const rootProvider = { id: 'root' }
+  const disposeRoot = ctx.reflect.provide('compaction', rootProvider)
+  const rootKey = ctx[kIsolate].compaction
+  assert.ok(rootKey)
+  assert.deepEqual(ctx.reflect.store[rootKey], { name: 'compaction', ctx, value: rootProvider })
+
+  const isoProvider = { id: 'iso' }
+  const disposeIso = iso.reflect.provide('compaction', isoProvider)
+  const isoKey = iso[kIsolate].compaction
+  assert.notEqual(isoKey, rootKey)
+  assert.deepEqual(ctx.reflect.store[isoKey], { name: 'compaction', ctx: iso, value: isoProvider })
+
+  const listed = listCompactionProviders(ctx)
+  assert.equal(listed.error, null)
+  const rootInfo = listed.providers.find((p) => p.key === rootKey)
+  const isoInfo = listed.providers.find((p) => p.key === isoKey)
+  assert.ok(rootInfo)
+  assert.ok(isoInfo)
+  assert.equal(rootInfo.sameScopeAsRoot, true)
+  assert.equal(isoInfo.sameScopeAsRoot, false)
+
+  disposeIso()
+  assert.equal(iso.reflect.store[isoKey], undefined)
+  assert.equal(iso.get('compaction'), undefined)
+  assert.equal(ctx.get('compaction'), rootProvider, 'root provider untouched')
+
+  disposeRoot()
+  assert.equal(ctx.reflect.store[rootKey], undefined)
+  assert.equal(ctx.get('compaction'), undefined)
 })

@@ -15,7 +15,14 @@
  *    `isolate(name, sameLabel)` calls share one scope, while `isolate(name)`
  *    without a label creates a fresh independent scope each time.
  *  - `fiber.entry` and `loader.entries()` are injected from options for
- *    consumers that inspect entry metadata.
+ *    consumers that inspect entry metadata. The `fiber` option can carry
+ *    `state`, `name` and a cordis-shaped `entry` (`{ id, options: { id, name } }`).
+ *  - `isolate(name)` derives a child ctx that shares `fiber` (and the root
+ *    symbol and `reflect.store`) with its parent.
+ *  - `reflect.store` mirrors cordis's Impl table: an ordinary object keyed by
+ *    a per-scope symbol whose values are `{ name, ctx, value }` records; the
+ *    root ctx exposes `ctx[Symbol.for('cordis.isolate')]` with each
+ *    non-isolated service's root scope key.
  *
  * Differences from real cordis:
  *  - Plain objects with prototype inheritance, not a Context proxy; service
@@ -31,14 +38,18 @@
  *    non-isolated name it falls back to a same-named service property.
  *  - `isolate()` splits only `get`/`reflect.provide` lookup; ordinary property
  *    access on a derived ctx still inherits the root's service properties
- *    (e.g. `iso.compaction` reads a property set on the root ctx). It does
- *    not create a cordis fiber or the root isolation symbol table.
+ *    (e.g. `iso.compaction` reads a property set on the root ctx). It shares
+ *    the parent's `fiber`, root symbol and `reflect.store` like cordis, but
+ *    does not create a cordis fiber object.
  *  - `reflect.provide` records the value synchronously and returns a disposer
  *    (like cordis) but does not notify dependents; registering a second value
  *    in the same scope throws like cordis.
  */
 
-/** @typedef {{ value: unknown, hasValue: boolean }} Scope */
+/** @typedef {{ value: unknown, hasValue: boolean, key: symbol }} Scope */
+
+const kRoot = Symbol.for('cordis.root')
+const kIsolate = Symbol.for('cordis.isolate')
 
 /** @type {WeakMap<object, Record<string, Scope>>} */
 const VIEW_SCOPES = new WeakMap()
@@ -109,7 +120,7 @@ function scopeForLabel(shared, name, label) {
   }
   let scope = byName.get(name)
   if (!scope) {
-    scope = { value: undefined, hasValue: false }
+    scope = { value: undefined, hasValue: false, key: Symbol(name) }
     byName.set(name, scope)
   }
   return scope
@@ -117,7 +128,12 @@ function scopeForLabel(shared, name, label) {
 
 /**
  * @param {object} ctx
- * @param {{ providers: Map<string, unknown>, labelScopes: Map<unknown, Map<string, Scope>> }} shared
+ * @param {{
+ *   providers: Map<string, unknown>,
+ *   labelScopes: Map<unknown, Map<string, Scope>>,
+ *   store: Record<PropertyKey, { name: string, ctx: any, value: unknown }>,
+ *   rootIsolate: Record<string, symbol>,
+ * }} shared
  */
 function attachViewMethods(ctx, shared) {
   /** @param {string} name */
@@ -133,15 +149,21 @@ function attachViewMethods(ctx, shared) {
     const parentScopes = scopesOf(ctx)
     const scopes = Object.create(parentScopes)
     scopes[name] = label === undefined
-      ? { value: undefined, hasValue: false }
+      ? { value: undefined, hasValue: false, key: Symbol(name) }
       : scopeForLabel(shared, name, label)
     const child = Object.create(ctx)
     VIEW_SCOPES.set(child, scopes)
+    const parentIsolate = /** @type {Record<string, symbol>} */ (ctx[kIsolate] ?? Object.create(null))
+    const isolateTable = Object.create(parentIsolate)
+    isolateTable[name] = scopes[name].key
+    const anyChild = /** @type {any} */ (child)
+    anyChild[kIsolate] = isolateTable
     attachViewMethods(child, shared)
     return child
   }
 
   ctx.reflect = {
+    store: shared.store,
     /** @param {string} name @param {unknown} value */
     provide: (name, value) => {
       const scope = findScope(ctx, name)
@@ -149,17 +171,23 @@ function attachViewMethods(ctx, shared) {
         if (scope.hasValue) throw new Error(`service "${name}" has been registered`)
         scope.value = value
         scope.hasValue = true
+        shared.store[scope.key] = { name, ctx, value }
         return () => {
           if (scope.hasValue && scope.value === value) {
             scope.hasValue = false
             scope.value = undefined
+            if (shared.store[scope.key]?.value === value) delete shared.store[scope.key]
           }
         }
       }
       if (shared.providers.has(name)) throw new Error(`service "${name}" has been registered`)
+      shared.rootIsolate[name] ??= Symbol(name)
+      const key = shared.rootIsolate[name]
       shared.providers.set(name, value)
+      shared.store[key] = { name, ctx, value }
       return () => {
         if (shared.providers.get(name) === value) shared.providers.delete(name)
+        if (shared.store[key]?.value === value) delete shared.store[key]
       }
     },
   }
@@ -199,9 +227,17 @@ export function createMockCtx(options = {}) {
   const providers = new Map()
   /** @type {Map<unknown, Map<string, Scope>>} */
   const labelScopes = new Map()
-  const shared = { providers, labelScopes }
+  /** @type {Record<PropertyKey, { name: string, ctx: any, value: unknown }>} */
+  const store = Object.create(null)
+  /** @type {Record<string, symbol>} */
+  const rootIsolate = Object.create(null)
+  const shared = { providers, labelScopes, store, rootIsolate }
 
   const root = {}
+
+  const anyRoot = /** @type {any} */ (root)
+  anyRoot[kRoot] = root
+  anyRoot[kIsolate] = rootIsolate
 
   root.__listeners = listeners
   root.__warnings = warnings
