@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { ManualCompactionError } from '@deepseek-ai/dsh-compaction'
 import { DcpEngine } from '../lib/index.js'
 import { executeDcp } from '../lib/command.js'
+import { createMockCtx } from './helpers/mock-ctx.js'
 
 /**
  * Regression tests for cordis service receivers.
@@ -18,34 +19,6 @@ import { executeDcp } from '../lib/command.js'
  * class did not declare it". These tests drive every seam through both
  * receiver shapes and assert state stays shared with the original instance.
  */
-
-/** Minimal cordis-shaped context; `sessions.list` backs sessionStatsOverview(). */
-function mockCtx(sessions = []) {
-  return {
-    on: () => () => {},
-    effect: (factory) => {
-      const iterator = factory()
-      const disposers = []
-      let step = iterator.next()
-      while (!step.done) {
-        disposers.push(step.value)
-        step = iterator.next()
-      }
-      return () => disposers.forEach((dispose) => dispose())
-    },
-    reflect: { provide: () => {} },
-    commands: { register: () => () => {} },
-    logger: { info: () => {}, warn: () => {} },
-    tokenMeter: { estimateMessage: () => 0 },
-    skills: {
-      registerProvider() {
-        return () => {}
-      },
-    },
-    sessionProjections: { register: () => () => {} },
-    sessions: { list: () => sessions },
-  }
-}
 
 /** cordis `withProps(receiver, service)` — the ctx.mixin binding target. */
 function withProps(target, props) {
@@ -77,7 +50,7 @@ function fakeAgent(session) {
 }
 
 test('compactNow passes the trigger-label read on derived receivers', async () => {
-  const engine = new DcpEngine(mockCtx(), {})
+  const engine = new DcpEngine(createMockCtx(), {})
   const agent = fakeAgent(fakeSession('s1'))
   for (const [label, receiver] of derivedReceivers(engine)) {
     const method = Reflect.get(engine, 'compactNow', receiver).bind(receiver)
@@ -95,7 +68,7 @@ test('compactNow passes the trigger-label read on derived receivers', async () =
 
 test('recordCompaction on derived receivers shares state with the original engine', () => {
   const session = fakeSession('shared')
-  const engine = new DcpEngine(mockCtx([session]), { notice: true })
+  const engine = new DcpEngine(createMockCtx({ sessions: [session] }), { notice: true })
   const result = { shadowedSeqs: [1, 2], shadowedTokenCount: 42, summarySeq: 7 }
 
   let calls = 0
@@ -121,7 +94,7 @@ test('recordCompaction on derived receivers shares state with the original engin
 })
 
 test('compactRegion on derived receivers records stats on the original engine', async () => {
-  const engine = new DcpEngine(mockCtx(), {})
+  const engine = new DcpEngine(createMockCtx(), {})
   const agent = fakeAgent(fakeSession('region'))
   const calls = []
   // Interpose on the parent seam; symbol-keyed bookkeeping still must land.
@@ -145,12 +118,16 @@ test('compactRegion on derived receivers records stats on the original engine', 
   assert.equal(engine.dcpStats.shadowedTokens, 10)
 })
 
-test('/dcp compact through a mixin-style ctx.compaction returns a classified failure, not a TypeError', async () => {
-  const engine = new DcpEngine(mockCtx(), {})
-  // command-compact and /dcp compact read ctx.compaction; the registry hands
-  // out derived receivers, so simulate the exact production shape.
-  const ctx = mockCtx()
-  ctx.compaction = withProps(ctx, engine)
+test('/dcp compact reaches engine.compactNow without ctx.compaction and classifies the failure', async () => {
+  const ctx = createMockCtx()
+  const engine = new DcpEngine(ctx, {})
+  assert.equal(ctx.compaction, undefined, 'ctx carries no compaction service property')
+  let calls = 0
+  const original = engine.compactNow
+  engine.compactNow = function (...args) {
+    calls += 1
+    return original.apply(this, args)
+  }
   const invocation = {
     rawInput: 'compact',
     agent: fakeAgent(fakeSession('cmd')),
@@ -158,7 +135,28 @@ test('/dcp compact through a mixin-style ctx.compaction returns a classified fai
     commandId: undefined,
   }
   const result = await executeDcp(ctx, invocation, engine, 'test')
+  assert.equal(calls, 1, 'engine.compactNow was invoked directly')
   assert.equal(result.kind, 'error')
   assert.ok(!/private member/.test(result.text), result.text)
-  assert.ok(result.text.length > 0)
+  assert.ok(!/TypeError/.test(result.text), result.text)
+  assert.ok(result.text.includes('idle'), result.text)
+})
+
+test('/dcp compact returns the success text from engine.compactNow', async () => {
+  const ctx = createMockCtx()
+  const engine = new DcpEngine(ctx, {})
+  const stubbed = /** @type {any} */ (engine)
+  stubbed.compactNow = async () => ({ shadowedSeqs: [1], shadowedTokenCount: 3, summarySeq: 2 })
+  const invocation = {
+    rawInput: 'compact',
+    agent: fakeAgent(fakeSession('cmd-ok')),
+    signal: new AbortController().signal,
+    commandId: 'cmd-1',
+  }
+  const result = await executeDcp(ctx, invocation, engine, 'test')
+  assert.equal(result.kind, 'success')
+  assert.equal(result.sourceEventSeq, 2)
+  assert.ok(result.text.includes('1 history items'), result.text)
+  assert.ok(result.text.includes('~3 tokens'), result.text)
+  assert.ok(result.text.includes('no LLM call'), result.text)
 })

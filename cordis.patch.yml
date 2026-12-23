@@ -1,14 +1,17 @@
-# dsh-dcp bundle patch: mounts dsh-dcp as the compaction backend.
+# dsh-dcp bundle patch: mounts dsh-dcp alongside the stock compaction engine.
 #
 # Adding this package to a profile's bundles (dsh plugin add @aiwayds/dsh-dcp,
 # or listing it under dsh.profile.bundles) applies this patch automatically —
-# the default LLM summarizer (compaction-basic) is disabled and dsh-dcp is
-# inserted alongside it. Standalone use therefore needs NO manual
-# cordis.patch.yml editing.
+# the stock compaction-basic engine stays loaded (/compact keeps working) and
+# only its automatic compaction is switched off (config.auto: false); dsh-dcp
+# is inserted alongside it in its own isolated scope, so it coexists with the
+# official engine and any other compaction engine. Standalone use therefore
+# needs NO manual cordis.patch.yml editing.
 
 - id: compaction-basic
   name: '@deepseek-ai/dsh-compaction-basic'
-  disabled: true
+  config:
+    auto: false
 - insert:
     - id: dsh-dcp
       name: '@aiwayds/dsh-dcp'

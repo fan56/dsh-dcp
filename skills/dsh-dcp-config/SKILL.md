@@ -5,9 +5,9 @@ description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南�
 
 # dsh-dcp 使用指南（确定性上下文压缩）
 
-> dsh 插件：替换官方 `compaction-basic` 的确定性压缩引擎——**零 LLM 调用**
+> dsh 插件：与官方 `compaction-basic` 并存的确定性压缩引擎——**零 LLM 调用**
 > （去重 / 折错 / 密度控制），中文场景优先（CJK 计价、中文报错与"待办："识别），
-> 附轮数触发。压力触发、保留尾巴、溢出恢复、tool-pairing 安全机制全部继承官方，只替换"摘要"这一环。
+> 附轮数触发。dsh-dcp 注册在隔离的 `compaction` 作用域；官方引擎保留在根作用域负责 `/compact`（LLM 摘要），压力触发、保留尾巴、溢出恢复、tool-pairing 安全机制全部继承官方。
 
 ## 配置入口（三条路）
 
@@ -27,7 +27,8 @@ description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南�
 ```yaml
 - id: compaction-basic
   name: '@deepseek-ai/dsh-compaction-basic'
-  disabled: true
+  config:
+    auto: false
 - insert:
     - id: dsh-dcp
       name: '@aiwayds/dsh-dcp'
@@ -85,7 +86,7 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 | 溢出 | 模型报 context 超限 | 继承官方恢复流程 |
 | 轮数 | 每累计 `roundInterval` 条 assistant message | 任何一次压缩（含压力/手动）都重置时钟；`0` 关闭；需保持 `auto: true`（默认开） |
 | 模型切换 | 会话实际路由的 provider/model 变化 | `onModelSwitch` 控制（默认 `notice` 提醒）；`auto` 在下一个空闲点自动压缩；两道门：距上次压缩 <10 条消息、上下文 <`modelSwitchMinTokens` |
-| 手动 | `/dcp`（无参数）、`/dcp compact`、`/compact` | 随时可用 |
+| 手动 | `/dcp`（无参数）、`/dcp compact`；`/compact` 归根作用域引擎 | `/dcp`、`/dcp compact` 随时可用（暂停期间也可用）；`/compact` 默认调官方引擎做 LLM 摘要 |
 
 - **subagent 同样生效**：进程内子代理（含 continuable 与 one-shot）走同一套事件分发，
   压力/溢出/轮数/模型切换对每个会话独立计数、独立触发。
@@ -100,5 +101,28 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 2. 会话压不动 → 先确认 `auto` 是否为 `true`（自动触发总开关，默认开），再看
    `thresholdRatio` 是否设得过高、`roundInterval` 是否为 `0`。
 3. `npx dsh-dcp-setup --remove` 后出现 `WARN: a compaction-basic entry remains...` →
-   patch 文件里还留着 disable 行，官方 LLM 压缩后端会保持关闭；不是给 dsh-dcp 用的
-   就手动删掉那一行。
+   patch 文件里还留着 `compaction-basic` 条目，按该条目实际形态提示：
+   带 `disabled: true` 说明 `/compact` 会不可用；没有 `auto: false` 说明官方自动压缩开着；
+   不是给 dsh-dcp 用的就手动删掉。
+
+## 与其他压缩引擎并存（排障）
+
+- 看到 `dsh-dcp: automatic compaction paused — another compaction engine is active (...)`：
+  有别的非官方压缩引擎在运行，dsh-dcp 的自动压缩已让位暂停；手动 `/dcp compact` 仍可用。
+  日志在暂停状态或让位给的引擎变化时各记一行（恢复时记 `dsh-dcp: automatic compaction resumed`）。
+  若想让 dsh-dcp 接管自动压缩，建议让用户把对方引擎的 `config.auto` 设为 `false`。
+- 启动告警「官方引擎自动压缩还开着」：两个引擎都会自动压缩——在 `compaction-basic`
+  条目加 `config: { auto: false }`（只留它的手动 `/compact`）。
+- 启动告警「根作用域没有压缩引擎、`/compact` 不可用」：重跑 `npx dsh-dcp-setup`
+  或重新启用官方引擎。
+- 启动告警「replacement mount detected」（替换式挂载）：当前宿主在补丁层会直接跳过
+  `id: compaction-basic` 但 `name` 指向 dsh-dcp 的行（日志 `patch: name mismatch for
+  "compaction-basic" ... skipping`；已验证 0.3.0-rc.1，rc.4 未验证），表现为 dsh-dcp
+  没加载、`/dcp` 不存在。处理：把该条目 `name` 改回 `'@deepseek-ai/dsh-compaction-basic'`
+  并加 `config: { auto: false }`，再另加 `- insert:` 挂载 `id: dsh-dcp` /
+  `name: '@aiwayds/dsh-dcp'`，重启 dsh。引擎遇到已物化的替换式条目仍会注册在根作用域并打迁移告警（兜底，不是受支持的安装方式）。
+- 补丁条目的 `config` 是整体替换、不与下层合并；层序 bundle → profile patch → home patch
+  → `--patch`。自己给 `compaction-basic` 写 `config` 时必须带 `auto: false`；
+  `dsh-dcp-setup` 独立挂载写 home patch（最后一层），会替换更低层给官方引擎写的 `config`。
+  可用 `dsh --profile <name> --dump-config` 核对生效值。
+- `/dcp status` 的挂载位置 / 自动压缩状态 / 官方自动压缩状态 / `/compact` 归谁可确认现状。

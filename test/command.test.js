@@ -18,21 +18,22 @@ const invocation = (rawInput, extra = {}) => ({
 })
 
 const identityCtx = () => ({ compaction: { compactNow: async () => null } })
+const compactionEngine = (compactNow) => ({ ...mockEngine(), compactNow })
 
 test('/dcp with no arguments compacts now', async () => {
   const ok = { shadowedSeqs: [1, 2], shadowedTokenCount: 321, summarySeq: 7 }
-  const result = await executeDcp({ compaction: { compactNow: async () => ok } }, invocation(''), mockEngine(), '1.2.3')
+  const result = await executeDcp({}, invocation(''), compactionEngine(async () => ok), '1.2.3')
   assert.equal(result.kind, 'success')
   assert.ok(result.text.includes('2 history items'))
   assert.equal(result.sourceEventSeq, 7)
 
-  const empty = await executeDcp(identityCtx(), invocation(''), mockEngine(), '1.2.3')
+  const empty = await executeDcp({}, invocation(''), compactionEngine(async () => null), '1.2.3')
   assert.ok(empty.text.includes('No compactable history'))
 })
 
 test('/dcp compact is the same seam as the bare command', async () => {
   const ok = { shadowedSeqs: [1], shadowedTokenCount: 5, summarySeq: 3 }
-  const result = await executeDcp({ compaction: { compactNow: async () => ok } }, invocation('   compact  '), mockEngine(), 'v')
+  const result = await executeDcp({}, invocation('   compact  '), compactionEngine(async () => ok), 'v')
   assert.equal(result.kind, 'success')
   assert.equal(result.sourceEventSeq, 3)
 })
@@ -176,26 +177,25 @@ test('/dcp set output includes a persistence snippet', async () => {
 test('/dcp compact maps results and classified failures', async () => {
   const ok = { shadowedSeqs: [1, 2, 3], shadowedTokenCount: 999, summarySeq: 42 }
   const withResult = await executeDcp(
-    { compaction: { compactNow: async () => ok } }, invocation('compact'), mockEngine(), 'v',
+    {}, invocation('compact'), compactionEngine(async () => ok), 'v',
   )
   assert.equal(withResult.kind, 'success')
   assert.ok(withResult.text.includes('3 history items'))
   assert.ok(withResult.text.includes('no LLM call'))
   assert.equal(withResult.sourceEventSeq, 42)
 
-  const nullResult = await executeDcp(identityCtx(), invocation('compact'), mockEngine(), 'v')
+  const nullResult = await executeDcp({}, invocation('compact'), compactionEngine(async () => null), 'v')
   assert.ok(nullResult.text.includes('No compactable history'))
 
   const busy = await executeDcp(
-    { compaction: { compactNow: async () => { throw new ManualCompactionError('busy', 'x') } } },
-    invocation('compact'), mockEngine(), 'v',
+    {}, invocation('compact'), compactionEngine(async () => { throw new ManualCompactionError('busy', 'x') }), 'v',
   )
   assert.equal(busy.kind, 'error')
   assert.ok(busy.text.includes('not idle'))
 
   const cancelled = await executeDcp(
-    { compaction: { compactNow: async () => { throw new ManualCompactionError('cancelled', 'x') } } },
-    invocation('compact', { signal: AbortSignal.abort() }), mockEngine(), 'v',
+    {}, invocation('compact', { signal: AbortSignal.abort() }),
+    compactionEngine(async () => { throw new ManualCompactionError('cancelled', 'x') }), 'v',
   )
   assert.equal(cancelled.kind, 'error')
   assert.ok(cancelled.text.includes('cancelled'))
@@ -303,4 +303,57 @@ test('/dcp supports Chinese subcommands, Chinese boolean values, and localized o
   const zhHelpOnEn = await executeDcp(identityCtx(), invocation('帮助'), enEngine, '1.2.3')
   assert.equal(zhHelpOnEn.kind, 'success')
   assert.ok(zhHelpOnEn.text.includes('用法：'))
+})
+
+test('/dcp status shows the four coexistence lines in en and zh', async () => {
+  const scenarios = [
+    {
+      status: { isolated: true, replacementMount: false, auto: 'on', pauseReason: null, officialAuto: 'off', compactEngine: 'official', mount: 'isolated' },
+      zh: ['挂载：隔离作用域（与官方引擎并存）', '自动压缩：开', '官方引擎自动压缩：关', '/compact：官方引擎'],
+      en: ['mount: isolated scope (beside the official engine)', 'auto: on', 'official engine auto: off', '/compact: official engine'],
+    },
+    {
+      status: { isolated: false, replacementMount: false, auto: 'off', pauseReason: null, officialAuto: 'on', compactEngine: 'mine', mount: 'root' },
+      zh: ['挂载：根作用域', '自动压缩：关', '官方引擎自动压缩：开', '/compact：dsh-dcp'],
+      en: ['mount: root scope', 'auto: off', 'official engine auto: on', '/compact: dsh-dcp'],
+    },
+    {
+      status: { isolated: false, replacementMount: true, auto: 'paused', pauseReason: 'other-engine', officialAuto: 'unknown', compactEngine: 'other', mount: 'replacement' },
+      zh: ['挂载：根作用域（替换式挂载）', '自动压缩：暂停——另一个压缩引擎在运行（压力、溢出恢复、轮数、模型切换触发都已停，/dcp compact 仍可用）', '官方引擎自动压缩：未知', '/compact：其他压缩引擎'],
+      en: ['mount: root scope (replacement mount)', 'auto: paused — another compaction engine is active (pressure, overflow recovery, round and model-switch triggers are off; /dcp compact still works)', 'official engine auto: unknown', '/compact: another compaction engine'],
+    },
+    {
+      status: { isolated: true, replacementMount: false, auto: 'paused', pauseReason: 'other-engine-unreadable', officialAuto: 'absent', compactEngine: 'none', mount: 'root' },
+      zh: ['挂载：根作用域', '自动压缩：暂停——读不到其他压缩引擎的状态（四类自动触发都已停，/dcp compact 仍可用）', '官方引擎自动压缩：未运行（未安装或已禁用）', '/compact：不可用（根作用域没有压缩引擎）'],
+      en: ['mount: root scope', 'auto: paused — other compaction providers are unreadable (all automatic triggers are off; /dcp compact still works)', 'official engine auto: not running (not installed or disabled)', '/compact: unavailable (no compaction engine at the root scope)'],
+    },
+  ]
+  for (const scenario of scenarios) {
+    const engine = { ...mockEngine(), coexistStatus: () => scenario.status }
+    const en = await executeDcp(identityCtx(), invocation('status'), engine, '1.2.3')
+    const zh = await executeDcp(identityCtx(), invocation('状态'), engine, '1.2.3')
+    assert.equal(en.kind, 'success')
+    assert.equal(zh.kind, 'success')
+    for (const line of scenario.en) assert.ok(en.text.includes(line), `en missing: ${line}`)
+    for (const line of scenario.zh) assert.ok(zh.text.includes(line), `zh missing: ${line}`)
+    assert.ok(!zh.text.includes('mount:'), 'zh output does not mix English lines')
+  }
+})
+
+test('/dcp status omits coexistence lines when coexistStatus is missing or throws', async () => {
+  const missing = await executeDcp(identityCtx(), invocation('status'), mockEngine(), '1.2.3')
+  assert.equal(missing.kind, 'success')
+  assert.ok(!missing.text.includes('mount:'))
+  assert.ok(!missing.text.includes('挂载：'))
+
+  const throwing = { ...mockEngine(), coexistStatus: () => { throw new Error('status boom') } }
+  const result = await executeDcp(identityCtx(), invocation('status'), throwing, '1.2.3')
+  assert.equal(result.kind, 'success')
+  assert.ok(result.text.includes('dsh-dcp 1.2.3'))
+  assert.ok(!result.text.includes('mount:'))
+
+  const nullStatus = { ...mockEngine(), coexistStatus: () => null }
+  const nullResult = await executeDcp(identityCtx(), invocation('status'), nullStatus, '1.2.3')
+  assert.equal(nullResult.kind, 'success')
+  assert.ok(!nullResult.text.includes('mount:'))
 })

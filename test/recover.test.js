@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DcpEngine } from '../lib/index.js'
 import { splitConfig } from '../lib/config.js'
+import { createMockCtx } from './helpers/mock-ctx.js'
 
 /**
  * dsh 0.1.7-rc.1 compaction-basic adaptation tests.
@@ -19,39 +20,12 @@ import { splitConfig } from '../lib/config.js'
  * drop them.
  */
 
-/** Minimal cordis-shaped context with the seams the pressure path touches. */
-function mockCtx() {
-  return {
-    on: () => () => {},
-    effect: (factory) => {
-      const iterator = factory()
-      const disposers = []
-      let step = iterator.next()
-      while (!step.done) {
-        disposers.push(step.value)
-        step = iterator.next()
-      }
-      return () => disposers.forEach((dispose) => dispose())
-    },
-    reflect: { provide: () => {} },
-    commands: { register: () => () => {} },
-    logger: { info: () => {}, warn: () => {} },
-    get: () => undefined,
-    tokenMeter: {
-      estimateMessage: () => 0,
-      measure: () => ({ totalTokens: 0, nodes: [] }),
-    },
-    skills: { registerProvider: () => () => {} },
-    sessionProjections: { register: () => () => {} },
-  }
-}
-
 const region = [
   { id: 'u1', role: 'user', content: [{ type: 'text', text: 'fix the redirect bug' }], source: { kind: 'user' } },
 ]
 
 test('regionDependencies exposes the official meter/summarize/recover seam', async () => {
-  const ctx = mockCtx()
+  const ctx = createMockCtx()
   const engine = new DcpEngine(ctx, {})
   const dependencies = Reflect.get(engine, 'regionDependencies').bind(engine)()
   assert.equal(dependencies.meter, ctx.tokenMeter)
@@ -63,7 +37,7 @@ test('regionDependencies exposes the official meter/summarize/recover seam', asy
 
 test('recover fires compaction/summary-error with the official payload and defaults false', async () => {
   const calls = []
-  const ctx = mockCtx()
+  const ctx = createMockCtx()
   ctx.waterfall = (event, payload, next) => {
     calls.push({ event, payload })
     return next()
@@ -85,7 +59,7 @@ test('recover fires compaction/summary-error with the official payload and defau
 })
 
 test('recover returns the waterfall decision and passes the signal through', () => {
-  const ctx = mockCtx()
+  const ctx = createMockCtx()
   ctx.waterfall = (event, payload, next) => payload.sourceEventSeqs.length > 0
   const engine = new DcpEngine(ctx, {})
   const agent = { session: { seq: 0 } }
@@ -101,7 +75,7 @@ test('recover returns the waterfall decision and passes the signal through', () 
 })
 
 test('pressure path feeds resolveCompactSpec its third argument from the routed envelope', async () => {
-  const engine = new DcpEngine(mockCtx(), { headroomTokens: 500 })
+  const engine = new DcpEngine(createMockCtx(), { headroomTokens: 500 })
   const session = {
     seq: 0,
     requestHeader: () => ({ config: { provider: 'p', model: 'm', maxTokens: 300 } }),
@@ -117,7 +91,7 @@ test('pressure path feeds resolveCompactSpec its third argument from the routed 
 })
 
 test('pressure path throws the official reservation errors when budgets go negative', async () => {
-  const engine = new DcpEngine(mockCtx(), { headroomTokens: 700 })
+  const engine = new DcpEngine(createMockCtx(), { headroomTokens: 700 })
   const session = {
     seq: 0,
     requestHeader: () => ({ config: { provider: 'p', model: 'm', maxTokens: 300 } }),
@@ -133,7 +107,7 @@ test('pressure path throws the official reservation errors when budgets go negat
 })
 
 test('reservation falls back to the adapter default when the envelope has no cap', async () => {
-  const engine = new DcpEngine(mockCtx(), { headroomTokens: 950 })
+  const engine = new DcpEngine(createMockCtx(), { headroomTokens: 950 })
   const session = {
     seq: 0,
     requestHeader: () => ({ config: { provider: 'p', model: 'm' } }),
@@ -150,7 +124,7 @@ test('reservation falls back to the adapter default when the envelope has no cap
 })
 
 test('envelope maxTokens wins over the adapter default', async () => {
-  const engine = new DcpEngine(mockCtx(), { headroomTokens: 700 })
+  const engine = new DcpEngine(createMockCtx(), { headroomTokens: 700 })
   const session = {
     seq: 0,
     requestHeader: () => ({ config: { provider: 'p', model: 'm', maxTokens: 300 } }),
@@ -167,7 +141,7 @@ test('envelope maxTokens wins over the adapter default', async () => {
 
 test('headroomTokens (new 0.1.7 policy key) forwards through dcp config to the base engine', () => {
   assert.deepEqual(splitConfig({ headroomTokens: 4096, roundInterval: 10 }).basic, { headroomTokens: 4096 })
-  const engine = new DcpEngine(mockCtx(), { headroomTokens: 4096 })
+  const engine = new DcpEngine(createMockCtx(), { headroomTokens: 4096 })
   assert.equal(engine.config.headroomTokens, 4096)
   const resolved = /** @type {any} */ (DcpEngine.Config({
     headroomTokens: 4096,

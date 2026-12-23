@@ -6,7 +6,7 @@ Deterministic context-compaction backend for dsh (DeepSeek Harness): compaction 
 
 ## Highlights
 
-- **Zero LLM calls.** Only the "summarize" seam of the stock `compaction-basic` is replaced: no model rewrite of old history — compaction is instant and costs no extra tokens.
+- **Zero LLM calls.** dsh-dcp compacts deterministically on its own, alongside the stock `compaction-basic` (which stays loaded with automatic compaction off): no model rewrite of old history — compaction is instant and costs no extra tokens.
 - **Reproducible.** The same conversation always yields the same checkpoint — diffable and regression-testable.
 - **CJK-friendly.** User text, paths, commands and errors are kept verbatim; tokens are priced at real CJK density (~2 chars/token) instead of the host's flat 4.
 - **Inherits all official safety.** Pressure triggers, retained tail, transaction locks, tool-pairing — dsh's own machinery; the checkpoint format stays compatible with the stock backend.
@@ -35,7 +35,7 @@ Compacted from a real session (Chinese content kept verbatim):
 - dsh-dcp 确定性压缩了 12 条消息 / 8 次工具调用（未调用 LLM 摘要）
 ```
 
-Sections match the stock compaction-basic checkpoint format, so later stock compactions can merge across both.
+Sections match the stock compaction-basic checkpoint format, so later stock compactions can merge across both; the stock engine stays loaded for `/compact` while dsh-dcp registers in an isolated compaction scope.
 
 ## Install
 
@@ -66,6 +66,6 @@ Works right after install — compaction happens automatically on five triggers:
 | Overflow recovery | compacts on a provider context-window error (inherited) |
 | Round interval | every 50 assistant messages (`roundInterval`, 0 disables) |
 | Model switch | appends one row suggesting `/dcp compact` first (`onModelSwitch`: `notice` / `auto` / `off`) |
-| Manual | `/dcp`, `/dcp compact`, `/compact` anytime |
+| Manual | `/dcp`, `/dcp compact` anytime; `/compact` goes to the root-scope engine (the official one by default) |
 
 Full config table, command reference and uninstall: [docs/configuration.en.md](https://github.com/fan56/dsh-dcp/blob/main/docs/configuration.en.md).

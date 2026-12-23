@@ -18,7 +18,8 @@
 
 ## Highlights
 
-- **Zero LLM calls.** It replaces only the "summarize" seam of the stock `compaction-basic`: no model rewrite of old history — compaction is instant and costs no extra tokens.
+- **Zero LLM calls.** dsh-dcp compacts deterministically on its own: no model rewrite of old history — compaction is instant and costs no extra tokens.
+- **Coexists with the official and other compaction engines.** The stock `compaction-basic` stays loaded with only its automatic compaction switched off, and dsh-dcp registers in an isolated scope; it yields to other compaction engines. Engine registration and yielding do not depend on install order (`config` values depend on patch layer order — see below).
 - **Reproducible.** The same conversation always yields the same checkpoint — diffable, regression-testable.
 - **CJK-friendly.** User text, paths, commands and errors are kept verbatim, not re-transcribed into English; tokens are priced at real CJK density, so Chinese sessions are not starved of budget.
 - **Inherits all official safety.** Pressure triggers, retained tail, transaction locks and tool-pairing boundaries are dsh's own machinery, and the checkpoint format stays mutually compatible with the stock backend.
@@ -82,6 +83,26 @@ npx dsh-dcp-setup                   # safe script: date-stamped backup → appen
 
 Restart dsh after installing. dsh-dcp only affects profiles that mount it; unmounted profiles (such as web) keep the official backend and are unaffected.
 
+Both paths write the same shape: the stock `compaction-basic` stays loaded with `config: { auto: false }` (only its automatic compaction off, so `/compact` remains the official LLM summarizer), plus a separate `id: dsh-dcp` entry registering dsh-dcp in an isolated `compaction` scope without taking the root service name.
+
+**Upgrade note**: from 0.17.x and earlier, bundle installs get the new patch by upgrading the package — nothing to do. Standalone `npx dsh-dcp-setup` installs must **re-run the same setup command once**: it migrates the old block in place (dated backup, the rest of the file untouched; when the official entry already has a `config:` block, `auto: false` is merged into it; safe to repeat). Until you re-run it, the official engine stays disabled while dsh-dcp is already isolated, so `/compact` is unavailable (a startup warning explains what to do); dsh-dcp's automatic compaction and `/dcp compact` keep working. Hand-written `disabled: true` entries without the setup marker are not migrated automatically: setup explicitly warns that the entry is still disabled, that `/compact` is unavailable, and how to fix it by hand (replace `disabled: true` with `config: { auto: false }`) — it only auto-migrates blocks it wrote itself.
+
+## Coexisting with other compaction engines
+
+- **Two manual commands, two owners**: `/compact` goes to the engine in the root scope — the official engine by default (LLM summarization); `/dcp` and `/dcp compact` run dsh-dcp's own deterministic compaction.
+- **Yielding rule**: when one of dsh-dcp's four automatic triggers (pressure, overflow recovery, round interval, model switch) fires, it checks whether another non-official compaction engine is active; if so, dsh-dcp pauses its automatic compaction (unless that engine's own `config.auto` is explicitly `false`). The official engine is excluded from this check (it is meant to coexist). Manual `/dcp compact` keeps working while paused. One log line each when the pause state or the engine it yields to changes.
+- **Coexisting with other compaction engines (e.g. dsh-live-compact)**: the other engine occupies the root scope and decides for itself whether to replace or disable the official engine — if it disables the official engine, `/compact` lands on it. Engine registration and yielding do not depend on install order; the effective `config` value depends on patch layer order.
+- **A patch entry's `config` replaces the whole object; layer order decides effective values**: the `config` on a patch entry replaces the lower-layer entry's `config` wholesale (no merge with lower layers). Layer order: bundle layers (in profile `bundles` order) → profile `cordis.patch.yml` → home patch (`$DSH_HOME/cordis.patch.yml`) → `--patch` arguments. If you write your own `config` for `compaction-basic`, include `auto: false` in it, otherwise the official auto compaction turns back on (startup logs a warning). Use `dsh --profile <name> --dump-config` to check the effective config. Standalone `npx dsh-dcp-setup` writes to the home patch (the last layer), so its `compaction-basic` entry's `config` replaces any `config` you gave the official engine in lower layers (bundle layer / profile patch) — put the official config keys you need into the official entry of the setup block.
+- **Legacy replacement mounts are skipped by the patch layer on the current host**: when a patch entry has `id: compaction-basic` but its `name` points at dsh-dcp, the current host (verified on dsh 0.3.0-rc.1; rc.4 not verified) skips the row with the log `patch: name mismatch for "compaction-basic" (expected "@deepseek-ai/dsh-compaction-basic", got "..."), skipping` — the official engine stays enabled, dsh-dcp is not loaded, and the `/dcp` command does not exist. Fix: change that entry's `name` back to `@deepseek-ai/dsh-compaction-basic` and add `config: { auto: false }`, add a separate `- insert:` item mounting `id: dsh-dcp` / `name: '@aiwayds/dsh-dcp'`, and restart dsh. This is not a supported install shape; as a fallback, when the engine does encounter an already-materialized replacement entry it still registers in the root scope and logs a migration warning.
+- **`/dcp status` gains a few lines**: mount location (isolated / root / replacement), automatic compaction state (on / paused with reason / off), the official engine's automatic-compaction state, and who owns `/compact`. The Web/Desktop stats endpoint `/api/dsh-dcp/stats` gains a `coexist` field holding only booleans and enums — no other plugin names or paths.
+- **Unloading/disabling the plugin**: in-flight compactions are aborted, affected sessions are flushed once, and the whole cleanup is bounded to about 2 seconds.
+
+| Command / trigger | Owner |
+|---|---|
+| `/compact` | root-scope engine — the official `compaction-basic` (LLM summary) by default; whichever engine replaced it otherwise |
+| `/dcp`, `/dcp compact` | dsh-dcp deterministic compaction (works while paused) |
+| Pressure / overflow recovery / round interval / model switch | dsh-dcp; paused while another non-official compaction engine is active |
+
 ## Turn it on
 
 It works right after install (defaults are usable) — compaction happens automatically on five triggers:
@@ -92,7 +113,7 @@ It works right after install (defaults are usable) — compaction happens automa
 | Overflow recovery | compacts when the provider reports a context-window error (inherited) |
 | Round interval | every 50 assistant messages (`roundInterval`, 0 disables) |
 | Model switch | appends one row suggesting `/dcp compact` first (`onModelSwitch`; also `auto` / `off`) |
-| Manual | `/dcp`, `/dcp compact`, `/compact` anytime |
+| Manual | `/dcp`, `/dcp compact` anytime; `/compact` goes to the root-scope engine (the official one by default) |
 
 ## Use the summarizer as a library
 
@@ -111,7 +132,7 @@ const text = summary[0].text
 ## More details
 
 - **Full config table, `/dcp` command reference, trigger mechanics, uninstall and known boundaries** — [English](docs/configuration.en.md) · [简体中文](docs/configuration.md)
-- **No semantic summarization**: dsh-dcp preserves facts that appeared; it does not "understand" code. For deep semantic checkpoints, keep the stock `compaction-basic`. `/compact`, checkpoint cards, and basic size-based tool-result truncation remain host-owned; dsh-dcp adds zero-LLM duplicate and stale-error surface pruning.
+- **No semantic summarization**: dsh-dcp preserves facts that appeared; it does not "understand" code. For deep semantic checkpoints, keep the stock `compaction-basic`. `/compact` goes to the engine in the root scope (the official `compaction-basic` by default), and checkpoint cards and basic size-based tool-result truncation remain host-owned; dsh-dcp adds zero-LLM duplicate and stale-error surface pruning.
 
 <div align="center">
   <h3>Found it useful? <a href="https://github.com/fan56/dsh-dcp/stargazers">Give it a Star on GitHub</a><br>Follow the author on <a href="https://xhslink.cn/o/Qf1iWPJZiM">Xiaohongshu</a></h3>

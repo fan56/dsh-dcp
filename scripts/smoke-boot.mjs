@@ -4,24 +4,26 @@
 //
 // Unlike dsh-cron (which mounts through the bundle patch), this exercises the
 // cordis.patch.yml mechanism — the same layer scripts/setup.mjs writes for
-// users: the profile patch disables the default `compaction-basic` backend and
-// inserts dsh-dcp by absolute path.
+// users: the profile patch keeps the stock `compaction-basic` engine loaded
+// (with its automatic compaction switched off via config.auto: false) and
+// inserts dsh-dcp by absolute path in an isolated scope.
 //
 //   1. npm pack the repo → tarball
 //   2. scratch $DSH_HOME/profiles/smoke: the dsh-base bundle plus the tarball
 //      as a file: dependency, and a cordis.patch.yml carrying the
-//      disable-compaction-basic + insert-dsh-dcp mount block
+//      auto-off-compaction-basic + insert-dsh-dcp mount block
 //   3. pnpm install in the profile
 //   4. Phase A: setup.mjs mounts the profile patch (marker block), the
-//      composed tree carries dsh-dcp with compaction-basic disabled, then
-//      `setup.mjs --remove` strips it and the recomposed tree is back to
-//      stock (this is what breaks a profile when the package is removed
-//      without the reverse step)
+//      composed tree carries dsh-dcp with compaction-basic kept and its auto
+//      compaction off, then `setup.mjs --remove` strips it and the recomposed
+//      tree is back to stock (this is what breaks a profile when the package
+//      is removed without the reverse step)
 //   5. Phase B: a hand-written mount pointing into the installed tarball —
 //      the true user shape — composes, and a real boot under a timeout must
 //      load the plugin tree without a loader error (a healthy boot is silent
 //      and survives to the kill signal; a broken plugin dies within ~1s with
-//      the loader error)
+//      the loader error), and the observer proves coexistence with the
+//      official engine
 //
 // The dsh CLI comes from $DSH_BIN if set (e.g. a scratch alpha closure:
 // DSH_BIN=~/tmp/dsh-alpha-closure/node_modules/@deepseek-ai/dsh/lib/bin.js),
@@ -35,7 +37,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8'))
@@ -97,8 +99,24 @@ const setup = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'setup
 if (setup.status !== 0 || setup.error) fail('setup.mjs mount failed', `${setup.stdout}\n${setup.stderr}`)
 const dumpMounted = dsh(['--profile', 'smoke', '--dump-config'])
 if (dumpMounted.status !== 0 || dumpMounted.error) fail('dsh --dump-config failed on the setup-mounted profile', `${dumpMounted.stdout}\n${dumpMounted.stderr}`)
-if (!dumpMounted.stdout.includes(entryId) || !/compaction-basic\n(  name: .*\n)?  disabled: true/.test(dumpMounted.stdout)) {
-  fail('the setup-mounted tree does not carry dsh-dcp with compaction-basic disabled', dumpMounted.stdout)
+// Slice one composed entry from the dump (from its `- id:` line up to the
+// next `- id:`/top-level item), so assertions do not depend on key order.
+function dumpEntry(dumpText, id) {
+  const lines = String(dumpText ?? '').split('\n')
+  const start = lines.findIndex((line) => new RegExp(`^\\s*-\\s+id:\\s*(['"]?)${id}\\1\\s*$`).test(line))
+  if (start === -1) return null
+  let end = start + 1
+  while (end < lines.length && !/^\s*-\s+id:/.test(lines[end]) && !/^-\s/.test(lines[end])) end += 1
+  return lines.slice(start, end).join('\n')
+}
+const basicMounted = dumpEntry(dumpMounted.stdout, 'compaction-basic')
+if (
+  !dumpMounted.stdout.includes(entryId)
+  || !basicMounted
+  || !/auto:\s*false\b/.test(basicMounted)
+  || /disabled:\s*true\b/.test(basicMounted)
+) {
+  fail('the setup-mounted tree does not carry dsh-dcp with compaction-basic kept and auto: false', dumpMounted.stdout)
 }
 const remove = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'setup.mjs'), '--remove', patchFile], { encoding: 'utf8' })
 if (remove.status !== 0 || remove.error) fail('setup.mjs --remove failed', `${remove.stdout}\n${remove.stderr}`)
@@ -107,8 +125,9 @@ if (dumpAfter.status !== 0 || dumpAfter.error) fail('dsh --dump-config failed af
 if (dumpAfter.stdout.includes(entryId)) {
   fail(`the composed tree still contains the "${entryId}" entry after removal`, dumpAfter.stdout)
 }
-if (/compaction-basic\n(  name: .*\n)?  disabled: true/.test(dumpAfter.stdout)) {
-  fail('compaction-basic is still disabled after removal — the stock backend did not come back', dumpAfter.stdout)
+const basicAfter = dumpEntry(dumpAfter.stdout, 'compaction-basic')
+if (!basicAfter || /auto:\s*false\b/.test(basicAfter) || /disabled:\s*true\b/.test(basicAfter)) {
+  fail('compaction-basic is still configured (auto: false or disabled) after removal — the stock backend did not come back', dumpAfter.stdout)
 }
 if (!dumpAfter.stdout.includes('compaction-basic')) {
   fail('compaction-basic vanished from the composed tree after removal', dumpAfter.stdout)
@@ -125,6 +144,7 @@ const OBSERVER_SOURCE = `// Read-only activation observer mounted by scripts/smo
 // Never modifies services or the plugin tree. Cordis state enum (4.1.0):
 // 0 PENDING, 1 LOADING, 2 ACTIVE, 3 FAILED, 4 DISPOSED, 5 UNLOADING.
 import { writeFileSync } from 'node:fs'
+import { scanCompactionProviders } from '__DCP_COEXIST__'
 
 const P = 'DCP_SMOKE_OBS'
 const FILE = process.env.DCP_SMOKE_OBS_FILE
@@ -147,12 +167,53 @@ function isDcp(r) {
   return r.cb === 'DcpEngine' || r.name === 'DcpEngine'
 }
 
+function summarizeProvider(p) {
+  if (!p) return null
+  let auto
+  try {
+    const v = p.impl && p.impl.value
+    if (v && typeof v === 'object' && v.config && typeof v.config === 'object') auto = v.config.auto
+  } catch {}
+  return {
+    entryId: p.entryId == null ? null : p.entryId,
+    fiberName: p.fiberName == null ? null : p.fiberName,
+    classify: p.classify,
+    state: p.state,
+    isActive: p.isActive,
+    sameScopeAsRoot: p.sameScopeAsRoot,
+    auto: auto === undefined ? null : auto,
+  }
+}
+
+function summarizeScan(scan) {
+  return {
+    error: scan.error == null ? null : String(scan.error),
+    mine: scan.mine.map(summarizeProvider),
+    official: scan.official.map(summarizeProvider),
+    others: scan.others.map(summarizeProvider),
+    rootActive: summarizeProvider(scan.rootActive),
+    rootHeld: summarizeProvider(scan.rootHeld),
+  }
+}
+
+function findSelfInstance(ctx, fiber) {
+  try {
+    const store = ctx.reflect && ctx.reflect.store
+    if (!store) return undefined
+    for (const key of Object.getOwnPropertySymbols(store)) {
+      const impl = store[key]
+      if (impl && impl.name === 'compaction' && impl.ctx && impl.ctx.fiber === fiber) return impl.value
+    }
+  } catch {}
+  return undefined
+}
+
 export default function apply(ctx, config = {}) {
   function take() {
     const s = {
       ok: false, at: Date.now(), error: null, enumError: null,
       commandError: null, fiberCount: 0, dcp: [], dcpCommands: [],
-      hasDcp: false, commandCount: 0,
+      hasDcp: false, commandCount: 0, scan: null,
     }
     try {
       // rc.1: registry is a root-context own property; ctx.root is an
@@ -161,9 +222,14 @@ export default function apply(ctx, config = {}) {
         throw new Error('ctx.registry.values() unavailable')
       }
       const rows = []
+      const ownFibers = []
       for (const runtime of ctx.registry.values()) {
         if (!runtime || !runtime.fibers) continue
-        for (const fiber of runtime.fibers) rows.push(row(fiber))
+        for (const fiber of runtime.fibers) {
+          const r = row(fiber)
+          rows.push(r)
+          if (isDcp(r)) ownFibers.push(fiber)
+        }
       }
       s.fiberCount = rows.length
       s.dcp = rows.filter(isDcp)
@@ -181,6 +247,12 @@ export default function apply(ctx, config = {}) {
         s.hasDcp = names.includes('dcp')
       } catch (e) {
         s.commandError = String(e && e.message ? e.message : e)
+      }
+      try {
+        const self = findSelfInstance(ctx, ownFibers[0])
+        s.scan = summarizeScan(scanCompactionProviders(ctx, ownFibers[0], self))
+      } catch (e) {
+        s.scan = { error: 'scan threw: ' + String(e && e.message ? e.message : e) }
       }
       s.ok = true
     } catch (e) {
@@ -207,6 +279,7 @@ export default function apply(ctx, config = {}) {
         ' dcp=' + JSON.stringify(s.dcp) +
         ' dcpCommands=' + JSON.stringify(s.dcpCommands) +
         ' hasDcp=' + s.hasDcp +
+        ' scan=' + JSON.stringify(s.scan) +
         ' ok=' + s.ok + ' error=' + s.error + ' enumError=' + s.enumError +
         ' commandError=' + s.commandError)
       write(samples, i === SAMPLES.length - 1)
@@ -306,23 +379,63 @@ function assertActivation(data, bootOutput) {
   console.log(`smoke-boot: activation OK — all ${last.dcp.length} DcpEngine fiber(s) state=2 (ACTIVE), error=null, /dcp command registered (commandCount=${last.commandCount}); ${samples.length} samples`)
 }
 
-// Phase B — mount proof: the composed tree must carry the dsh-dcp entry, with
-// compaction-basic disabled rather than removed-by-default. The hand-written
-// mount points INTO the installed tarball (the true user shape), so the boot
-// below exercises the packed artifact.
+function assertCoexistence(last, bootOutput) {
+  const scan = last.scan
+  if (!scan || typeof scan !== 'object') {
+    fail('coexistence observation missing — observer produced no compaction provider scan', observerTail(bootOutput))
+  }
+  const offenders = []
+  if (scan.error !== null) offenders.push(`provider scan error: ${JSON.stringify(scan.error)}`)
+  const official = Array.isArray(scan.official) ? scan.official : []
+  const activeOfficial = official.find((p) => p && p.isActive === true && p.state === 2)
+  if (!activeOfficial) {
+    offenders.push(`official compaction engine fiber is not ACTIVE: official=${JSON.stringify(official)}`)
+  }
+  const mine = Array.isArray(scan.mine) ? scan.mine : []
+  if (mine.length !== 1) {
+    offenders.push(`expected exactly 1 dsh-dcp provider in the scan, got ${mine.length}: ${JSON.stringify(mine)}`)
+  }
+  if (mine.length === 1 && mine[0].sameScopeAsRoot !== false) {
+    offenders.push(`dsh-dcp provider is registered in the root compaction scope (sameScopeAsRoot=${JSON.stringify(mine[0].sameScopeAsRoot)})`)
+  }
+  const rootHeld = scan.rootHeld
+  if (!rootHeld || rootHeld.classify !== 'official') {
+    offenders.push(`root compaction scope is not held by the official engine: rootHeld=${JSON.stringify(rootHeld)}`)
+  }
+  if (!activeOfficial || activeOfficial.auto !== false) {
+    offenders.push(`official engine auto compaction is not off: auto=${JSON.stringify(activeOfficial ? activeOfficial.auto : null)}`)
+  }
+  const others = Array.isArray(scan.others) ? scan.others : []
+  if (others.length !== 0) {
+    offenders.push(`expected 0 other compaction providers in the scan, got ${others.length}: ${JSON.stringify(others)}`)
+  }
+  if (offenders.length > 0) {
+    fail('coexistence with the official compaction engine failed: ' + offenders.join('; ') + ' | scan: ' + JSON.stringify(scan), observerTail(bootOutput))
+  }
+  console.log('smoke-boot: coexistence OK — official engine fiber ACTIVE with auto=false, root scope held by official, dsh-dcp in isolated scope (mine.length=1, sameScopeAsRoot=false), others.length=0, scan.error=null')
+}
+
+// Phase B — mount proof: the composed tree must carry the dsh-dcp entry and the
+// official compaction engine kept with auto: false (not disabled). The hand-
+// written mount points INTO the installed tarball (the true user shape), so the
+// boot below exercises the packed artifact.
 // The observer lives in its own scratch dir (outside the pack/install tree)
 // so its path never leaks into the mount assertions above.
 observerDir = mkdtempSync(path.join(tmpdir(), 'dcp-smoke-observer-'))
 writeFileSync(path.join(observerDir, 'package.json'), JSON.stringify({
   name: 'dcp-smoke-observer', version: '1.0.0', private: true, type: 'module', main: 'index.js',
 }, null, 2) + '\n')
-writeFileSync(path.join(observerDir, 'index.js'), OBSERVER_SOURCE)
+writeFileSync(path.join(observerDir, 'index.js'), OBSERVER_SOURCE.replace(
+  '__DCP_COEXIST__',
+  pathToFileURL(path.join(profile, 'node_modules', '@aiwayds', 'dsh-dcp', 'lib', 'coexist.js')).href,
+))
 const obsFile = path.join(work, 'activation-observation.json')
 
 writeFileSync(path.join(profile, 'cordis.patch.yml'), `# scratch smoke profile: dsh-dcp mounted the setup.mjs way
 - id: compaction-basic
   name: '@deepseek-ai/dsh-compaction-basic'
-  disabled: true
+  config:
+    auto: false
 - insert:
     - id: ${entryId}
       name: ${path.join(profile, 'node_modules', '@aiwayds', 'dsh-dcp', 'lib', 'index.js')}
@@ -367,9 +480,12 @@ if (boot.signal !== 'SIGKILL' && boot.status !== 0) {
   fail(`dsh exited early with code ${boot.status} and no loader error — unexpected`, output)
 }
 
-// A silent, surviving boot is not enough: assert the plugin actually activated.
-assertActivation(readObservation(obsFile, output), output)
+// A silent, surviving boot is not enough: assert the plugin actually activated
+// and coexists with the official compaction engine.
+const observation = readObservation(obsFile, output)
+assertActivation(observation, output)
+assertCoexistence(observation.samples.at(-1), output)
 
-console.log(`smoke-boot: PASS — ${ownName} mounted via cordis.patch.yml (compaction-basic disabled), composed into the scratch profile tree, booted clean in real dsh (${boot.signal === 'SIGKILL' ? `survived ${bootSeconds}s boot window` : `exited ${boot.status}`}), activated (DcpEngine state=2, /dcp registered); setup mount → remove lifecycle restored the stock tree`)
+console.log(`smoke-boot: PASS — ${ownName} mounted via cordis.patch.yml (official engine kept, auto compaction off), composed into the scratch profile tree, booted clean in real dsh (${boot.signal === 'SIGKILL' ? `survived ${bootSeconds}s boot window` : `exited ${boot.status}`}), activated (DcpEngine state=2, /dcp registered), official engine coexists (ACTIVE, auto=false, root scope); setup mount → remove lifecycle restored the stock tree`)
 rmSync(work, { recursive: true, force: true })
 rmSync(observerDir, { recursive: true, force: true })

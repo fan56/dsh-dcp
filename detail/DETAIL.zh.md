@@ -6,7 +6,7 @@ dsh（DeepSeek Harness）的确定性上下文压缩后端：压缩不调 LLM、
 
 ## 亮点
 
-- **压缩零 LLM 调用。** 只替换官方 `compaction-basic` 的"摘要"这一环：不请模型重写历史，压缩即时完成、不花额外 token。
+- **压缩零 LLM 调用。** dsh-dcp 自己完成确定性压缩，与官方 `compaction-basic` 并存（官方保留加载、只关自动压缩）：不请模型重写历史，压缩即时完成、不花额外 token。
 - **输出可复现。** 相同对话永远得到相同检查点，可以 diff、可以回归测试。
 - **中文友好。** 用户原话、路径、命令、报错逐字保留，不转写英文；token 按 CJK 真实密度（约 2 字符/token）计价，不沿用宿主的 4 字符/token。
 - **继承官方全部安全机制。** 压力触发、保留尾巴、事务锁、tool-pairing 都是 dsh 官方实现；检查点格式与官方互相兼容。
@@ -35,7 +35,7 @@ dsh（DeepSeek Harness）的确定性上下文压缩后端：压缩不调 LLM、
 - dsh-dcp 确定性压缩了 12 条消息 / 8 次工具调用（未调用 LLM 摘要）
 ```
 
-Section 名与官方 compaction-basic 检查点一致，后续官方压缩可以互相合并。
+Section 名与官方 compaction-basic 检查点一致，后续官方压缩可以互相合并；官方引擎保留加载负责 `/compact`，dsh-dcp 注册在隔离的 `compaction` 作用域。
 
 ## 安装
 
@@ -66,6 +66,6 @@ npx dsh-dcp-setup
 | 溢出恢复 | 模型报 context 超限时自动压缩（继承官方） |
 | 轮数 | 每累计 50 条 assistant message 压缩一次（`roundInterval`，0 关闭） |
 | 模型切换 | 默认追加一行提醒"建议先 `/dcp compact`"（`onModelSwitch`：`notice` / `auto` / `off`） |
-| 手动 | `/dcp`、`/dcp compact`、`/compact` 随时可用 |
+| 手动 | `/dcp`、`/dcp compact` 随时可用；`/compact` 归根作用域引擎（默认官方） |
 
 配置全表、命令参考与卸载：[docs/configuration.md](https://github.com/fan56/dsh-dcp/blob/main/docs/configuration.md)。

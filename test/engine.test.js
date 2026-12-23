@@ -1,36 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DcpEngine, default as defaultExport } from '../lib/index.js'
+import { createMockCtx } from './helpers/mock-ctx.js'
 
-/** Minimal cordis-shaped context: enough for construction + summarize(). */
-function mockCtx() {
-  const commands = []
-  return {
-    on: () => () => {},
-    effect: (factory) => {
-      const iterator = factory()
-      const disposers = []
-      let step = iterator.next()
-      while (!step.done) {
-        disposers.push(step.value)
-        step = iterator.next()
-      }
-      return () => disposers.forEach((dispose) => dispose())
-    },
-    reflect: { provide: () => {} },
-    commands: { register: (command) => { commands.push(command); return () => {} } },
-    logger: { info: () => {}, warn: () => {} },
-    tokenMeter: {
-      estimateMessage: (message) => Math.ceil(JSON.stringify(message.content ?? []).length / 4),
-    },
-    skills: {
-      registerProvider() {
-        return () => {}
-      },
-    },
-    sessionProjections: { register: () => () => {} },
-    __commands: commands,
-  }
+const tokenMeter = {
+  estimateMessage: (/** @type {any} */ message) => Math.ceil(JSON.stringify(message.content ?? []).length / 4),
 }
 
 const filler = (label) => `${label} ${'lorem ipsum dolor sit amet consectetur adipiscing elit '.repeat(6)}`.slice(0, 400)
@@ -72,7 +46,7 @@ const region = [
 ]
 
 test('engine constructs, splits config, and registers /dcp', () => {
-  const ctx = mockCtx()
+  const ctx = createMockCtx({ tokenMeter })
   const engine = new DcpEngine(ctx, { thresholdRatio: 0.7, dedup: false, language: 'zh' })
   assert.equal(engine.config.thresholdRatio, 0.7)
   assert.equal(engine.dcp.dedup, false)
@@ -87,7 +61,7 @@ test('default export is the engine class', () => {
 })
 
 test('summarize() runs deterministically with no LLM call', async () => {
-  const engine = new DcpEngine(mockCtx(), {})
+  const engine = new DcpEngine(createMockCtx({ tokenMeter }), {})
   const first = await engine.summarize({ messages: region }, { session: {}, options: {} })
   const second = await engine.summarize({ messages: region }, { session: {}, options: {} })
   assert.deepEqual(first, second)
@@ -98,7 +72,7 @@ test('summarize() runs deterministically with no LLM call', async () => {
 })
 
 test('summarize() honors abort signals before working', async () => {
-  const engine = new DcpEngine(mockCtx(), {})
+  const engine = new DcpEngine(createMockCtx({ tokenMeter }), {})
   await assert.rejects(
     engine.summarize({ messages: region }, { session: {}, options: {} }, AbortSignal.abort()),
     (/** @type {any} */ error) => error.name === 'AbortError',
@@ -106,7 +80,7 @@ test('summarize() honors abort signals before working', async () => {
 })
 
 test('constructor rejects unknown config keys loudly', () => {
-  assert.throws(() => new DcpEngine(mockCtx(), { dedupx: 1 }), /unknown key/)
+  assert.throws(() => new DcpEngine(createMockCtx({ tokenMeter }), { dedupx: 1 }), /unknown key/)
 })
 
 test('static Config normalization keeps policy and dcp keys intact', () => {
@@ -126,18 +100,9 @@ test('static Config normalization keeps policy and dcp keys intact', () => {
 })
 
 test('loader/volatile-update hot-reloads both dcp and basic policy keys without remount', () => {
-  const listeners = new Map()
-  const warnings = []
-  const ctx = {
-    ...mockCtx(),
-    on: (event, fn) => {
-      const list = listeners.get(event) ?? []
-      list.push(fn)
-      listeners.set(event, list)
-      return () => {}
-    },
-    logger: { info: () => {}, warn: (msg) => warnings.push(msg) },
-  }
+  const ctx = createMockCtx({ tokenMeter })
+  const listeners = ctx.__listeners
+  const warnings = ctx.__warnings
   const makeBox = (initial) => {
     let val = initial
     return { get: () => val, set: (next) => { val = next } }
