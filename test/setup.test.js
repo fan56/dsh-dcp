@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { planPatch, planRemoval, mountBlock, isMounted, hasEntry, backupStamp, findBundledProfiles } from '../lib/setup.js'
+import { planPatch, planRemoval, mountBlock, isMounted, hasEntry, backupStamp, findBundledProfiles, findReplacementMount } from '../lib/setup.js'
 
 const NAME = '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js'
 
@@ -137,4 +137,56 @@ test('planRemoval on undefined/empty text is a no-op', () => {
 test('mountBlock writes the compaction-basic name guard so a host rename cannot silently disable an unrelated row', () => {
   const block = mountBlock({ name: NAME, includeDisable: true })
   assert.ok(block.includes("name: '@deepseek-ai/dsh-compaction-basic'"))
+})
+
+// ---- replacement-mount detection ----
+
+test('findReplacementMount matches quoted and unquoted dsh-dcp names, indented or not', () => {
+  const quoted = `# mine\n- id: compaction-basic\n  name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js'\n  config:\n    thresholdRatio: 0.7\n`
+  assert.deepEqual(findReplacementMount(quoted), { found: true, line: 2 })
+
+  const unquoted = `- id: compaction-basic\n  name: /x/node_modules/@aiwayds/dsh-dcp/lib/index.js\n`
+  assert.deepEqual(findReplacementMount(unquoted), { found: true, line: 1 })
+
+  const indented = `- insert:\n    - id: compaction-basic\n      name: "@aiwayds/dsh-dcp"\n`
+  assert.deepEqual(findReplacementMount(indented), { found: true, line: 2 })
+})
+
+test('findReplacementMount ignores the official name, other entries and absent text', () => {
+  const official = `- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n`
+  assert.deepEqual(findReplacementMount(official), { found: false, line: null })
+  const other = `- id: other\n  name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js'\n`
+  assert.deepEqual(findReplacementMount(other), { found: false, line: null })
+  assert.deepEqual(findReplacementMount(undefined), { found: false, line: null })
+  assert.deepEqual(findReplacementMount(''), { found: false, line: null })
+})
+
+test('planPatch skips a replacement mount with bilingual manual steps and appends no mount', () => {
+  const text = `- id: compaction-basic\n  name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js'\n  config:\n    thresholdRatio: 0.7\n`
+  const plan = planPatch(text, { name: NAME })
+  assert.equal(plan.action, 'skip')
+  assert.ok(!('block' in plan))
+  assert.ok(plan.note)
+  assert.ok(plan.note.includes('@deepseek-ai/dsh-compaction-basic'))
+  assert.ok(plan.note.includes('auto: false'))
+  assert.ok(plan.note.includes('- insert:'))
+  assert.ok(plan.note.includes('id: dsh-dcp'))
+  assert.ok(plan.note.includes("'@aiwayds/dsh-dcp'"))
+  assert.ok(plan.note.includes('替换式挂载'), 'Chinese guide present')
+  assert.ok(plan.note.includes('Replacement mount detected'), 'English guide present')
+})
+
+test('planPatch still patches when an official compaction-basic entry exists and dsh-dcp is absent', () => {
+  const text = `- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n`
+  const plan = planPatch(text, { name: NAME })
+  assert.equal(plan.action, 'patch')
+  assert.ok(plan.block.includes('id: dsh-dcp'))
+  assert.ok(!plan.block.includes('id: compaction-basic'))
+})
+
+test('planPatch is idempotent on replacement-mount text', () => {
+  const text = `- id: compaction-basic\n  name: /x/node_modules/@aiwayds/dsh-dcp/lib/index.js\n`
+  const first = planPatch(text, { name: NAME })
+  const second = planPatch(text, { name: NAME })
+  assert.deepEqual(second, first)
 })
