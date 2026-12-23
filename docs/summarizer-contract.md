@@ -22,7 +22,7 @@ const text = summary[0].text
 
 `summarizeDeterministically(input, dcp?, estimateMessageLike?)`
 
-- `input`：`{ messages }`，`messages` 必须是数组；每个元素是对象且 `content` 必须是数组，`content` 的每个元素也必须是对象（形状见 `types/summarizer.d.ts` 的 `DcpSummaryMessage`，它是宿主消息形状的宽松子集，额外字段被忽略；`messages`/`content` 声明为只读数组，宿主 `Message[]` 可直接赋值）。消息的 `source` 可省略或为 `null`，按不带 producer 元数据的普通消息处理。
+- `input`：`{ messages }`，`messages` 必须是数组；每个元素是对象且 `content` 必须是数组，`content` 的每个元素也必须是对象（形状见 `types/summarizer.d.ts` 的 `DcpSummaryMessage`，它是宿主消息形状的宽松子集，额外字段被忽略；`messages`/`content` 声明为只读数组，宿主 `Message[]` 可直接赋值）。注意：在 TypeScript 下直接写对象字面量并带上宿主额外字段（如 `id`）会触发多余属性检查而报 `TS2353`；把消息放进变量、函数返回值或接口类型的值里传入即可（宿主 `Message[]` 可直接传）。消息的 `source` 可省略或为 `null`，按不带 producer 元数据的普通消息处理。
 - `dcp`：可省略，或只传部分字段。缺省字段取 `lib/config.js` 的 `DEFAULTS`；摘要器实际读取的字段与默认值：
 
 | 字段 | 默认值 | 说明 |

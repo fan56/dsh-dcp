@@ -50,6 +50,13 @@ const constMessages = [
 ] as const
 export const constCall = summarizeDeterministically({ messages: constMessages })
 
+// A fresh literal with an extra host field is rejected by the excess-property
+// check (TS2353); the same data passed via a variable is accepted.
+// @ts-expect-error excess-property check (TS2353): `id` does not exist on DcpSummaryMessage
+export const literalHostField = summarizeDeterministically({ messages: [{ role: 'user', id: 'm1', content: [{ type: 'text', text: 'hi' }] }] })
+const messageWithHostField = { role: 'user', id: 'm1', content: [{ type: 'text', text: 'hi' }] }
+export const variableHostField = summarizeDeterministically({ messages: [messageWithHostField] })
+
 // Invalid calls: each line must fail type checking.
 // @ts-expect-error dcp must be an object, not null
 export const nullDcp = summarizeDeterministically({ messages }, null)

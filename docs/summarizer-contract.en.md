@@ -22,7 +22,7 @@ const text = summary[0].text
 
 `summarizeDeterministically(input, dcp?, estimateMessageLike?)`
 
-- `input`: `{ messages }`; `messages` must be an array, each element must be an object whose `content` is an array, and each `content` element must be an object (see `DcpSummaryMessage` in `types/summarizer.d.ts` — a loose subset of the host message shape, extra fields ignored; `messages`/`content` are declared readonly arrays so a host `Message[]` is directly assignable). A message may omit `source` or pass `source: null`; both are treated as an ordinary message without producer metadata.
+- `input`: `{ messages }`; `messages` must be an array, each element must be an object whose `content` is an array, and each `content` element must be an object (see `DcpSummaryMessage` in `types/summarizer.d.ts` — a loose subset of the host message shape, extra fields ignored; `messages`/`content` are declared readonly arrays so a host `Message[]` is directly assignable). Note: in TypeScript a directly written object literal carrying extra host fields (e.g. `id`) fails the excess-property check with `TS2353`; pass the message via a variable, a function return value, or an interface-typed value instead (a host `Message[]` can be passed directly). A message may omit `source` or pass `source: null`; both are treated as an ordinary message without producer metadata.
 - `dcp`: optional, may be partial. Omitted fields take the `DEFAULTS` in `lib/config.js`; the fields the summarizer actually reads:
 
 | Field | Default | Meaning |
