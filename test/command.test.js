@@ -131,6 +131,41 @@ test('/dcp set adjusts roundInterval and notice', async () => {
   assert.ok(status.text.includes('notice=false'))
 })
 
+test('/dcp set mode accepts auto/manual and Chinese aliases, and rejects other values', async () => {
+  const engine = mockEngine()
+  const manual = await executeDcp(identityCtx(), invocation('set mode manual'), engine, 'v')
+  assert.equal(manual.kind, 'success')
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.ok(manual.text.includes('mode = manual'))
+  assert.ok(manual.text.includes('mode: manual'))
+  assert.ok(manual.text.includes('cordis.patch.yml'))
+
+  const zhManual = await executeDcp(identityCtx(), invocation('set mode 手动'), engine, 'v')
+  assert.equal(zhManual.kind, 'success')
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.ok(zhManual.text.includes('mode: manual'), 'snippet uses the canonical value for the alias')
+
+  const auto = await executeDcp(identityCtx(), invocation('set mode auto'), engine, 'v')
+  assert.equal(auto.kind, 'success')
+  assert.equal(engine.dcp.mode, 'auto')
+  const zhAuto = await executeDcp(identityCtx(), invocation('设置 mode 自动'), engine, 'v')
+  assert.equal(zhAuto.kind, 'success')
+  assert.equal(engine.dcp.mode, 'auto')
+
+  const badEn = await executeDcp(identityCtx(), invocation('set mode sometimes'), engine, 'v')
+  assert.equal(badEn.kind, 'error')
+  assert.ok(badEn.text.includes('auto or manual'))
+  const zhEngine = { ...mockEngine(), dcp: { ...mockEngine().dcp, language: 'zh' } }
+  const badZh = await executeDcp(identityCtx(), invocation('设置 mode 乱写'), zhEngine, 'v')
+  assert.equal(badZh.kind, 'error')
+  assert.ok(badZh.text.includes('auto 或 manual'))
+
+  const enHelp = await executeDcp(identityCtx(), invocation('help'), engine, 'v')
+  assert.ok(enHelp.text.includes('mode accepts auto/manual'))
+  const zhHelp = await executeDcp(identityCtx(), invocation('帮助'), engine, 'v')
+  assert.ok(zhHelp.text.includes('mode 可选 auto 或 manual'))
+})
+
 test('/dcp set adjusts onModelSwitch and modelSwitchMinTokens', async () => {
   const engine = mockEngine()
   const auto = await executeDcp(identityCtx(), invocation('set onModelSwitch auto'), engine, 'v')
@@ -316,6 +351,16 @@ test('/dcp status shows the four coexistence lines in en and zh', async () => {
       status: { isolated: false, replacementMount: false, auto: 'off', pauseReason: null, officialAuto: 'on', compactEngine: 'mine', mount: 'root' },
       zh: ['挂载：根作用域', '自动压缩：关', '官方引擎自动压缩：开', '/compact：dsh-dcp'],
       en: ['mount: root scope', 'auto: off', 'official engine auto: on', '/compact: dsh-dcp'],
+    },
+    {
+      status: { isolated: true, replacementMount: false, auto: 'off', pauseReason: 'manual', officialAuto: 'off', compactEngine: 'official', mount: 'isolated' },
+      zh: ['自动压缩：关（mode: manual；/dcp compact 仍可用）'],
+      en: ['auto: off (mode: manual; /dcp compact still works)'],
+    },
+    {
+      status: { isolated: true, replacementMount: false, auto: 'off', pauseReason: 'auto-off', officialAuto: 'off', compactEngine: 'official', mount: 'isolated' },
+      zh: ['自动压缩：关（auto: false）'],
+      en: ['auto: off (auto: false)'],
     },
     {
       status: { isolated: false, replacementMount: true, auto: 'paused', pauseReason: 'other-engine', officialAuto: 'unknown', compactEngine: 'other', mount: 'replacement' },

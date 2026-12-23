@@ -665,7 +665,7 @@ test('buildStatusSnapshot reports paused/manual/compactEngine variants', () => {
     mode: 'manual',
   })
   assert.equal(manual.auto, 'off')
-  assert.equal(manual.pauseReason, null)
+  assert.equal(manual.pauseReason, 'manual')
   assert.equal(manual.isolated, false)
   assert.equal(manual.replacementMount, true)
   assert.equal(manual.compactEngine, 'none')
