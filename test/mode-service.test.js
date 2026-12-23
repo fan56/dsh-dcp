@@ -276,6 +276,7 @@ test('setMode(manual) persists through settings.mutate, leaves raw config untouc
     previous: 'auto',
     persisted: true,
     revision: 6,
+    storage: 'settings',
   })
   assert.equal(settings.calls.mutate.length, 1)
   assert.deepEqual(settings.calls.mutate[0], {
@@ -290,7 +291,7 @@ test('setMode(manual) persists through settings.mutate, leaves raw config untouc
   assert.equal(raw.mode, boxBefore)
   assert.equal(raw.mode.get(), 'manual')
   assert.equal(rawConfigOf(engine), raw)
-  assert.deepEqual(events, [['manual', 'auto', { persisted: true }]])
+  assert.deepEqual(events, [['manual', 'auto', { persisted: true, storage: 'settings' }]])
 
   // A volatile update for another key after persistence keeps manual.
   await settings.service.mutate('dsh-dcp', [{ op: 'set', path: ['dedup'], value: false }])
@@ -319,7 +320,7 @@ test('setMode with a matching expectedRevision forwards it and returns the new r
   const api = ctx.get('dshDcp')
 
   const result = await api.setMode('manual', { expectedRevision: 7 })
-  assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: true, revision: 8 })
+  assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: true, revision: 8, storage: 'settings' })
   assert.equal(settings.calls.mutate[0].expected, 7)
   assert.equal(engine.dcp.mode, 'manual')
 })
@@ -335,11 +336,11 @@ test('setMode manual then auto logs both transitions and re-opens the gate immed
   const api = ctx.get('dshDcp')
 
   const manual = await api.setMode('manual')
-  assert.deepEqual(manual, { mode: 'manual', previous: 'auto', persisted: true, revision: 2 })
+  assert.deepEqual(manual, { mode: 'manual', previous: 'auto', persisted: true, revision: 2, storage: 'settings' })
   assert.equal(info.filter((line) => line.includes('automatic compaction is off (mode: manual)')).length, 1)
 
   const auto = await api.setMode('auto')
-  assert.deepEqual(auto, { mode: 'auto', previous: 'manual', persisted: true, revision: 3 })
+  assert.deepEqual(auto, { mode: 'auto', previous: 'manual', persisted: true, revision: 3, storage: 'settings' })
   assert.equal(engine.dcp.mode, 'auto')
   assert.equal(info.filter((line) => line.includes('automatic compaction resumed')).length, 1)
 })
@@ -617,14 +618,14 @@ test('setMode calls are serialized per engine: the second mutate waits and event
 
   first.resolve()
   const r1 = await p1
-  assert.deepEqual(r1, { mode: 'manual', previous: 'auto', persisted: true, revision: 1 })
+  assert.deepEqual(r1, { mode: 'manual', previous: 'auto', persisted: true, revision: 1, storage: 'settings' })
   assert.deepEqual(events.map((event) => event.slice(0, 2)), [['manual', 'auto']])
   await flush()
   assert.equal(mutateCount, 2, 'the second setMode runs only after the first settles')
 
   second.resolve()
   const r2 = await p2
-  assert.deepEqual(r2, { mode: 'auto', previous: 'manual', persisted: true, revision: 2 })
+  assert.deepEqual(r2, { mode: 'auto', previous: 'manual', persisted: true, revision: 2, storage: 'settings' })
   assert.deepEqual(events.map((event) => event.slice(0, 2)), [['manual', 'auto'], ['auto', 'manual']])
   assert.equal(events[1][1], 'manual', 'previous is the value inside the queue, not the call-time snapshot')
   assert.equal(engine.dcp.mode, 'auto')
@@ -681,7 +682,7 @@ test('unloading while mutate is in flight skips memory changes and the mode even
     disposeService(ctx)
     gate.resolve()
     const result = await pending
-    assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: true, revision: 2 })
+    assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: true, revision: 2, storage: 'settings' })
     assert.equal(events.length, 0, 'no mode event after unload')
     assert.equal(engine.dcp.mode, 'manual')
   }
@@ -769,7 +770,7 @@ test('starting in manual logs once and switching to auto logs automatic compacti
   assert.equal(engine.dcp.mode, 'manual')
 
   const result = await api.setMode('auto')
-  assert.deepEqual(result, { mode: 'auto', previous: 'manual', persisted: true, revision: 2 })
+  assert.deepEqual(result, { mode: 'auto', previous: 'manual', persisted: true, revision: 2, storage: 'settings' })
   assert.equal(info.filter((line) => line.includes('automatic compaction resumed')).length, 1)
   assert.equal(info.filter((line) => line.includes('automatic compaction is off (mode: manual)')).length, 1)
 })
@@ -907,6 +908,7 @@ test('unload during a successful save still reports revision, with and without e
       previous: 'auto',
       persisted: true,
       revision: (expected === undefined ? 2 : 5) + 1,
+      storage: 'settings',
     })
     assert.equal(engine.dcp.mode, 'manual')
   }

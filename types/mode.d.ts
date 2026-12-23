@@ -15,6 +15,9 @@ export type DcpModeErrorCode =
 /** Why a `setMode` call was not persisted; present only when `persisted` is `false`. */
 export type DcpModeReason = 'not-requested' | 'not-writable'
 
+/** Where a persisted mode change was written; present only when `persisted` is `true`. */
+export type DcpModeStorage = 'settings' | 'file'
+
 export declare const DCP_MODES: readonly DcpMode[]
 
 export declare const DCP_SERVICE_NAME: 'dshDcp'
@@ -29,6 +32,7 @@ export declare const DCP_MODE_FIELDS: Readonly<{
   persisted: 'persisted'
   reason: 'reason'
   revision: 'revision'
+  storage: 'storage'
   expectedRevision: 'expectedRevision'
   persist: 'persist'
 }>
@@ -85,8 +89,10 @@ export interface DcpModeSetResult {
   persisted: boolean
   /** Present only when `persisted` is `false`. */
   reason?: DcpModeReason
-  /** The namespace's new revision after a successful write; present only when `persisted` is `true`. */
+  /** The namespace's new revision after a settings write; absent for a file fallback write. */
   revision?: number
+  /** Where the mode was persisted; present only when `persisted` is `true`. */
+  storage?: DcpModeStorage
 }
 
 /** Third argument of the `dsh-dcp/mode` event. */
@@ -94,6 +100,8 @@ export interface DcpModeEventInfo {
   persisted: boolean
   /** Present only when `persisted` is `false`. */
   reason?: DcpModeReason
+  /** Where the mode was persisted; present only when `persisted` is `true`. */
+  storage?: DcpModeStorage
 }
 
 export interface DshDcpService {

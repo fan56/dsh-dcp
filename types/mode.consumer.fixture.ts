@@ -21,6 +21,7 @@ import type {
   DcpModeReason,
   DcpModeSetOptions,
   DcpModeSetResult,
+  DcpModeStorage,
   DshDcpService,
 } from '@aiwayds/dsh-dcp/mode'
 
@@ -55,6 +56,7 @@ type _FieldsShape = Assert<Equal<typeof DCP_MODE_FIELDS, Readonly<{
   persisted: 'persisted'
   reason: 'reason'
   revision: 'revision'
+  storage: 'storage'
   expectedRevision: 'expectedRevision'
   persist: 'persist'
 }>>>
@@ -67,8 +69,11 @@ type _ErrorCodeUnion = Assert<Equal<
   'invalid-mode' | 'invalid-options' | 'conflict' | 'not-writable' | 'not-loaded'
 >>
 type _ReasonUnion = Assert<Equal<DcpModeReason, 'not-requested' | 'not-writable'>>
+type _StorageUnion = Assert<Equal<DcpModeStorage, 'settings' | 'file'>>
 type _EventInfoReason = Assert<Equal<DcpModeEventInfo['reason'], DcpModeReason | undefined>>
+type _EventInfoStorage = Assert<Equal<DcpModeEventInfo['storage'], DcpModeStorage | undefined>>
 type _ResultReason = Assert<Equal<DcpModeSetResult['reason'], DcpModeReason | undefined>>
+type _ResultStorage = Assert<Equal<DcpModeSetResult['storage'], DcpModeStorage | undefined>>
 type _ServiceKeys = Assert<Equal<keyof DshDcpService, 'version' | 'getMode' | 'setMode'>>
 
 const auto: DcpMode = 'auto'
@@ -86,6 +91,7 @@ const notLoadedCode: 'not-loaded' = DCP_MODE_ERROR_CODES.notLoaded
 const notRequestedReason: 'not-requested' = DCP_MODE_REASONS.notRequested
 const notWritableReason: 'not-writable' = DCP_MODE_REASONS.notWritable
 const fieldPersist: 'persist' = DCP_MODE_FIELDS.persist
+const fieldStorage: 'storage' = DCP_MODE_FIELDS.storage
 
 const options: DcpModeSetOptions = { persist: true, expectedRevision: 3 }
 const optionsRequired: DcpModeSetOptions = { persist: 'required' }
@@ -94,6 +100,7 @@ const optionsEmpty: DcpModeSetOptions = {}
 
 const eventInfoPersisted: boolean = eventInfo.persisted
 const eventInfoReason: 'not-requested' | 'not-writable' | undefined = eventInfo.reason
+const eventInfoStorage: 'settings' | 'file' | undefined = eventInfo.storage
 
 async function setModeExamples(): Promise<DcpModeSetResult> {
   const first: DcpModeSetResult = await service.setMode('manual')
@@ -107,12 +114,13 @@ async function setModeExamples(): Promise<DcpModeSetResult> {
   const persisted: boolean = first.persisted
   const reason: 'not-requested' | 'not-writable' | undefined = first.reason
   const revision: number | undefined = first.revision
+  const storage: 'settings' | 'file' | undefined = first.storage
 
   void second
   void third
   void fourth
   void fifth
-  return { mode, previous, persisted, reason, revision }
+  return { mode, previous, persisted, reason, revision, storage }
 }
 
 const m: DcpMode = service.getMode()
@@ -170,12 +178,14 @@ export {
   notRequestedReason,
   notWritableReason,
   fieldPersist,
+  fieldStorage,
   options,
   optionsRequired,
   optionsInMemory,
   optionsEmpty,
   eventInfoPersisted,
   eventInfoReason,
+  eventInfoStorage,
   setModeExamples,
   m,
   getModeExample,
