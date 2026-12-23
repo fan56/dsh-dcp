@@ -37,7 +37,7 @@ interface DshDcpService {
 | `auto`（默认） | 四条自动触发路径照常工作：压力触发、上下文溢出恢复、轮数间隔（`roundInterval`）、模型切换（`onModelSwitch: auto`）。 |
 | `manual` | 四条自动触发路径全部关闭；手动命令（`/dcp compact`、`/dcp prune`、`/dcp set …`）仍然可用。`dsh-dcp` 自己不会发起任何自动压缩。 |
 
-切换后 dsh-dcp 立即重算让位闸门并打出过渡日志（进入 `manual` 打一次“automatic compaction is off (mode: manual)”，恢复 `auto` 打一次“automatic compaction resumed”）。
+切换后 dsh-dcp 立即重算让位闸门并打出过渡日志（进入 `manual` 打一次 `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`，恢复 `auto` 打一次 `dsh-dcp: automatic compaction resumed`）。
 
 ## 3. `setMode` 的选项与返回值
 
@@ -98,9 +98,9 @@ ctx.on('dsh-dcp/mode', (mode, previous, info) => {
 ## 6. 持久化与已知限制
 
 - `setMode` 的持久化走宿主 `settings` 服务：成功写入 profile 的 `cordis.patch.yml`（命名空间为 dsh-dcp 的 entry id，insert 挂载默认是 `dsh-dcp`），不重挂载引擎，重启后仍生效。
-- **已知限制（home patch 单独 insert）**：如果 dsh-dcp 条目只在 home patch（`~/.dsh/cordis.patch.yml`）里 insert，宿主 `settings.mutate` 会拒绝写入（典型原因 `Configuration for "dsh-dcp" is overridden by a home patch or command-line overlay`），`setMode` 默认返回 `persisted: false, reason: 'not-writable'`（内存修改只在本次会话有效）；`persist: 'required'` 会抛 `not-writable` 并把该原因放在 `detail`。要把模式持久化，请把 dsh-dcp 挂载在 profile patch 或 bundle 里。
+- **已知限制（条目只在 home patch 或命令行 overlay 里）**：如果 dsh-dcp 条目只在 home patch（`~/.dsh/cordis.patch.yml`，`npx dsh-dcp-setup` 不带参数的默认目标）或命令行 overlay 里 insert，宿主 `settings.mutate` 会拒绝写入（典型原因 `Configuration for "dsh-dcp" is overridden by a home patch or command-line overlay`），`setMode` 默认返回 `persisted: false, reason: 'not-writable'`（内存修改只在本次会话有效）；`persist: 'required'` 会抛 `not-writable` 并把该原因放在 `detail`。要把模式持久化，请改用 bundle 方式安装（`dsh plugin add @aiwayds/dsh-dcp`），或用 `npx dsh-dcp-setup --profile <名字>` 装进指定 profile 的 patch（也可直接改 profile 的 `cordis.patch.yml`）。
 - 宿主没有 `settings` 服务（如 `sdk-minimal`）走同一条“写不进”路径。
-- `/dcp set mode manual|auto` 只改当前会话内存，**不写配置**；需要持久化请用 `setMode` 或直接改配置文件。
+- `/dcp set mode manual|auto`（也接受 `手动` / `自动`）只改当前会话内存，**不写配置**；需要持久化请用 `setMode` 或直接改配置文件。
 - 需要防并发覆盖时，把 `settings.describe()` 里该命名空间的 `revision` 作为 `expectedRevision` 传入；不匹配会得到 `conflict`。
 
 ## 7. 最小示例（live-compact 类插件）

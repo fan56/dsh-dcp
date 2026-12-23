@@ -12,11 +12,11 @@ description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南�
 ## 配置入口（三条路）
 
 1. **Web / Desktop 可视化配置**：点击左侧栏 **DCP 压缩**（配置只在左侧栏入口提供；Plugins → dsh-dcp 页面显示的是插件包详情——说明文档、版本、来源——没有配置项），可实时查看压缩/剪枝统计、一键应用预设（推荐默认 / 激进省流 / 保守保留）、编辑全部配置键（含 `protectedTools` 与 `protectedFilePatterns` 标签列表）。三个分页：状态 / 压缩策略 / 保护与高级。所有可编辑键均为 `volatile`，保存后**立即热生效，无需重启**。
-2. **会话内临时调参**：`/dcp set <键> <值>`（或 `/dcp 设置 <键> <值>`，支持中文子命令 `压缩/剪枝/上下文/状态/帮助/设置` 及中文布尔值 `开/关/开启/关闭/是/否`），只影响当前会话，重启失效。十七个可调键：
+2. **会话内临时调参**：`/dcp set <键> <值>`（或 `/dcp 设置 <键> <值>`，支持中文子命令 `压缩/剪枝/上下文/状态/帮助/设置` 及中文布尔值 `开/关/开启/关闭/是/否`），只影响当前会话，重启失效。十八个可调键：
    `dedup` `purgeErrors` `pruneBeforeCompact` `purgeErrorTurns` `maxItems`
    `maxItemChars` `maxSummaryTokens` `language` `tokenEstimate` `thresholdRatio`
    `headroomTokens` `retainRatio` `retainTokens` `roundInterval` `notice`
-   `onModelSwitch` `modelSwitchMinTokens`。
+   `onModelSwitch` `modelSwitchMinTokens` `mode`。
 3. **持久化**：cordis.patch.yml 里 dsh-dcp 挂载块的 `config:` 段。用
    `npx dsh-dcp-setup` 写入并维护（带 marker 注释、改动前日期备份、幂等）；
    `--remove` 只删 setup 写的块，手工写的块不受影响。bundle 方式
@@ -57,6 +57,9 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 | `notice` | `false` | 压缩后在会话追加一行通知（默认关闭；`/dcp set notice on` 或配置 `notice: true` 开启） |
 | `onModelSwitch` | `notice` | 模型切换后：`notice` 提醒执行 `/dcp compact`；`auto` 下一个空闲点自动压缩；`off` 关闭 |
 | `modelSwitchMinTokens` | 32768 | 模型切换提醒/自动压缩的上下文下限（宿主 tokenMeter 实测）：不足则忽略该次切换；`0` 关闭此门 |
+| `mode` | `auto` | 自动压缩总闸门，`volatile` 可热切换：`manual` 关闭四类自动触发（压力/溢出/轮数/模型切换），只保留手动 `/dcp compact`；`/compact` 不受影响。`/dcp set mode manual\|auto`（或 `手动`/`自动`）只改本次运行；持久化写 `config: { mode: manual }` 或用 Web/Desktop 面板 |
+
+- 别的插件想切换 `mode` 时用 `dshDcp` 服务（`ctx.get('dshDcp')` → `getMode()` / `setMode(mode, { expectedRevision?, persist? })`，事件 `dsh-dcp/mode`，类型导出 `@aiwayds/dsh-dcp/mode`，见 `docs/mode-interface.md`）；条目只挂在 home patch 或命令行 overlay 时宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`，持久化请用 bundle 或 `npx dsh-dcp-setup --profile <名字>`。
 
 转发上游 compaction-basic 的策略键：`thresholdRatio`（上游默认 0.8；**本插件 bundle 挂载默认 0.7**，中文场景建议 0.7）、`retainRatio`、`retainTokens`、`maxTokens`、`summarizationProvider`、`summarizationModel`、`compactionRetries`、`maxOverflowRetries`、`modelPolicies`、`auto`。
 
@@ -86,7 +89,7 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 | 溢出 | 模型报 context 超限 | 继承官方恢复流程 |
 | 轮数 | 每累计 `roundInterval` 条 assistant message | 任何一次压缩（含压力/手动）都重置时钟；`0` 关闭；需保持 `auto: true`（默认开） |
 | 模型切换 | 会话实际路由的 provider/model 变化 | `onModelSwitch` 控制（默认 `notice` 提醒）；`auto` 在下一个空闲点自动压缩；两道门：距上次压缩 <10 条消息、上下文 <`modelSwitchMinTokens` |
-| 手动 | `/dcp`（无参数）、`/dcp compact`；`/compact` 归根作用域引擎 | `/dcp`、`/dcp compact` 随时可用（暂停期间也可用）；`/compact` 默认调官方引擎做 LLM 摘要 |
+| 手动 | `/dcp`（无参数）、`/dcp compact`；`/compact` 归根作用域引擎 | `/dcp`、`/dcp compact` 随时可用（暂停期间也可用）；`/compact` 默认调官方引擎做 LLM 摘要。`mode: manual` 时上面四类自动触发全部关闭，只剩手动命令 |
 
 - **subagent 同样生效**：进程内子代理（含 continuable 与 one-shot）走同一套事件分发，
   压力/溢出/轮数/模型切换对每个会话独立计数、独立触发。

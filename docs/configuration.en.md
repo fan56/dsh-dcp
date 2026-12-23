@@ -47,6 +47,7 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 | `notice` | `false` | Append a one-line compaction notice to the session (~15–25 tokens of context per row, off by default). `/dcp set notice on` for the session, `notice: true` for persistent |
 | `onModelSwitch` | `notice` | After a model switch: `notice` suggests `/dcp compact`; `auto` compacts at the next idle boundary (requires the upstream master switch `auto` on, otherwise degrades to `notice`); `off` disables |
 | `modelSwitchMinTokens` | `32768` | Minimum priced context size (measured by the host tokenMeter) for a model switch to fire; `0` disables the gate |
+| `mode` | `auto` | Master gate for automatic compaction, `volatile` and hot-switchable: `manual` turns off all four automatic triggers (pressure, overflow recovery, round interval, model switch) and keeps only manual `/dcp compact`; `/compact` is unaffected. Similar in effect to the inherited base-class `auto: false`, but `mode` needs no remount |
 
 ### Keys forwarded to the upstream compaction-basic engine
 
@@ -68,13 +69,13 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 | `/dcp` | Compact now (zero LLM); same as `/dcp compact` / `/dcp 压缩` |
 | `/dcp prune` / `/dcp 剪枝` | Prune duplicate tool results and stale verbose errors in place (zero LLM) |
 | `/dcp context` / `/dcp 上下文` | Show live token breakdown, round count, and reclaimable prune savings |
-| `/dcp status` / `/dcp 状态` | Status block: mount location and coexistence state (auto on / paused with reason / off, official engine auto state, who owns `/compact`), current config, compaction/prune counts, tokens saved, per-session overview |
+| `/dcp status` / `/dcp 状态` | Status block: mount location and coexistence state (auto on / paused with reason / off, official engine auto state, who owns `/compact`), current config, compaction/prune counts, tokens saved, per-session overview. In `mode: manual` the auto line reads `auto: off (mode: manual; /dcp compact still works)` |
 | `/dcp help` / `/dcp 帮助`, `--help`, `-h` | Print the command grammar |
-| `/dcp set <key> <value>` / `/dcp 设置 <key> <value>` | Tune a knob for this session, with a persist hint |
+| `/dcp set <key> <value>` / `/dcp 设置 <key> <value>` | Tune a knob for this session, with a persist hint; `mode` accepts `auto` / `manual` (also `自动` / `手动`) |
 
 > **Behavior change in 0.11.0**: the bare `/dcp` now compacts instead of showing status; the status output moved to `/dcp status`.
 
-**The seventeen keys `/dcp set` accepts**: `dedup`, `purgeErrors`, `pruneBeforeCompact`, `purgeErrorTurns`, `maxItems`, `maxItemChars`, `maxSummaryTokens`, `language`, `tokenEstimate`, `thresholdRatio`, `headroomTokens`, `retainRatio`, `retainTokens`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`. Booleans take `on/off/true/false` (and `开/关/开启/关闭/是/否`); `thresholdRatio` must be in (0, 1] and above `retainRatio`; numeric keys are validated as positive/non-negative integers. Output switches to Chinese when `language: zh` or a Chinese subcommand is invoked. Unknown keys and invalid values return an explanatory error and change nothing.
+**The eighteen keys `/dcp set` accepts**: `dedup`, `purgeErrors`, `pruneBeforeCompact`, `purgeErrorTurns`, `maxItems`, `maxItemChars`, `maxSummaryTokens`, `language`, `tokenEstimate`, `thresholdRatio`, `headroomTokens`, `retainRatio`, `retainTokens`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`, `mode` (`auto` / `manual`, also `自动` / `手动`; changes current session memory only). Booleans take `on/off/true/false` (and `开/关/开启/关闭/是/否`); `thresholdRatio` must be in (0, 1] and above `retainRatio`; numeric keys are validated as positive/non-negative integers. Output switches to Chinese when `language: zh` or a Chinese subcommand is invoked. Unknown keys and invalid values return an explanatory error and change nothing.
 
 **Typical output**:
 
@@ -83,7 +84,7 @@ Technical reference for dsh-dcp: every config key, the full `/dcp` command gramm
 Compacted 42 history items (~613 tokens) deterministically — no LLM call used.
 
 > /dcp status
-dsh-dcp 0.19.0 — deterministic compaction backend (zero LLM summarization calls)
+dsh-dcp 0.20.0 — deterministic compaction backend (zero LLM summarization calls)
 config: dedup=true purgeErrors=true maxItems=10 maxItemChars=200 maxSummaryTokens=2048 language=zh tokenEstimate=cjk protectedTools=[write, edit, apply_patch] thresholdRatio=0.7 roundInterval=50 notice=false onModelSwitch=notice minTokens=32768
 stats: 2 compactions, ~666 tokens shadowed, 2 LLM summary calls avoided
 per-session: session-1 (2 compactions, ~666 tokens)
@@ -92,6 +93,7 @@ last compaction: 2026/12/22 10:00:00
 
 - `/dcp compact` prints `No compactable history yet.` when there is nothing to shadow; failures return one of six fixed texts (`busy` / `cancelled` / `changed` / `summary` / `commit` / `persistence`) and leave the conversation unchanged.
 - A successful `/dcp set` prints a persist hint: write the same key/value into the `config:` section of the dsh-dcp mount in `~/.dsh/cordis.patch.yml`.
+- `/dcp set mode manual|auto` changes current session memory only and writes no config; `/dcp status` shows `auto: off (mode: manual; /dcp compact still works)` in `manual`. To persist, use the Web/Desktop panel, the plugin interface `dshDcp.setMode`, or `mode` in the mount block's `config:`.
 - The `status` per-session overview lists every session that has compacted (subagents included, counted independently); disposed sessions drop out automatically, the line is capped at the first 10 sessions with `+N more` for the rest.
 - `status` also carries the coexistence lines: mount location (isolated / root / replacement), dsh-dcp automatic-compaction state (on / paused with reason / off), the official engine's automatic-compaction state, and who owns `/compact` (dsh-dcp / official / other / none).
 
@@ -104,6 +106,8 @@ last compaction: 2026/12/22 10:00:00
 | Round interval | every `roundInterval` accumulated assistant messages (one = one LLM roundtrip; each tool-iteration response counts) | fires at the first idle boundary after the count is reached (below the pressure threshold too); `busy`/`cancelled` keep the accumulation for the next boundary; `0` disables; requires the upstream master switch `auto` on |
 | Model switch | the session's effective provider/model route changes | folds the per-request `request/context` routing snapshot, covering every entry point — TUI `/model`, web clients, changed default-model settings; the first observed request only seeds the baseline |
 | Manual | `/dcp`, `/dcp compact`; `/compact` goes to the root-scope engine | `/dcp` and `/dcp compact` anytime (also while paused); `/compact` defaults to the official engine (LLM summary) |
+
+- **`mode: manual`** turns off the four automatic triggers in the table above (pressure, overflow recovery, round interval, model switch) and keeps only manual commands; `/compact` is unaffected (it goes to the root-scope engine). See the `mode` config key.
 
 **Two gates on model switch** (both `notice` and `auto` must pass):
 
@@ -147,6 +151,20 @@ Removing the package without the reverse step leaves the mount pointing at the v
 ## Bundled skill
 
 The package registers the `dsh-dcp-config` skill (`skills/dsh-dcp-config/SKILL.md`, served via `ctx.skills.registerProvider`): compaction, `/dcp` and tuning questions load the guide automatically, with an `ask_user_question` tuning wizard and the persistent `config:` recipe.
+
+## Interface for plugin authors
+
+Other plugins read and switch `mode` through the entry ctx service `ctx.get('dshDcp')`:
+
+```js
+const dsh = ctx.get('dshDcp')
+if (dsh) await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+```
+
+- Service shape: `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; `setMode` updates memory first, then writes config, returning `persisted` / `reason` / `revision`.
+- Event `dsh-dcp/mode` (`(mode, previous, { persisted, reason })`); error codes `invalid-mode` / `conflict` / `not-writable` / `not-loaded`; import constants and types from `@aiwayds/dsh-dcp/mode`.
+- Known limitation: when the entry is mounted only in the home patch or a command-line overlay, the host refuses programmatic config writes and `setMode` returns `persisted: false, reason: 'not-writable'`; to persist, install as a bundle or use `npx dsh-dcp-setup --profile <name>`.
+- Full contract, options, error codes, examples and limitations: [mode-interface.en.md](mode-interface.en.md).
 
 ## Development
 

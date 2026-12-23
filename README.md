@@ -24,7 +24,7 @@
 - **中文友好。** 用户原话、路径、命令、报错逐字保留，不转写英文；token 按 CJK 真实密度计价，中文会话不会被预算饿死。
 - **继承官方全部安全机制。** 压力触发、保留尾巴、事务锁、tool-pairing 边界都是 dsh 官方实现，检查点格式与官方互相兼容。
 - **五种触发全自动。** 压力、溢出恢复、轮数、模型切换、手动——压力/溢出继承官方，轮数与模型切换是本插件新增，subagent 会话独立计数、独立触发。
-- **一个 `/dcp` 命令（中英双语）。** 裸 `/dcp` 立即压缩，支持 `compact|压缩`、`prune|剪枝`、`context|上下文`、`status|状态`、`help|帮助`、`set|设置 <键> <值>`（十七个可调键，布尔值支持 `开/关/开启/关闭/是/否`），`language: zh` 或输入中文子命令时输出中文。
+- **一个 `/dcp` 命令（中英双语）。** 裸 `/dcp` 立即压缩，支持 `compact|压缩`、`prune|剪枝`、`context|上下文`、`status|状态`、`help|帮助`、`set|设置 <键> <值>`（十八个可调键，含 `mode`；布尔值支持 `开/关/开启/关闭/是/否`），`language: zh` 或输入中文子命令时输出中文。
 - **Web / Desktop 可视化配置页（左侧栏直达）。** 配置只在左侧导航栏 **DCP 压缩** 入口提供（三个分页：状态 / 压缩策略 / 保护与高级）；Plugins → dsh-dcp 页面显示的是插件的包详情（说明文档、版本、来源），没有配置项。可实时查看压缩/剪枝统计、套用快捷预设、编辑触发/剪枝/密度/保护规则，所有可调键均为 `volatile`，保存即热生效，无需重启。
 - **零 LLM 表面剪枝优先。** 压力或溢出触发时先就地剪掉重复输出和陈旧长报错（遵循 `protectedTools` 与 `protectedFilePatterns` 保护），若压力回到阈值以下直接跳过摘要。
 - **问 agent 就能调参。** 随包内置 `dsh-dcp-config` skill，让 agent"调一下压缩"时配置指南自动加载，含交互式调参向导。
@@ -103,6 +103,29 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 | `/dcp`、`/dcp compact` | dsh-dcp 确定性压缩（暂停期间也可用） |
 | 压力 / 溢出恢复 / 轮数 / 模型切换 | dsh-dcp；检测到其他非官方压缩引擎运行时暂停自动压缩 |
 
+## 自动压缩模式：auto / manual
+
+`mode` 配置键（默认 `auto`）是四类自动触发（压力、溢出恢复、轮数、模型切换）的总闸门，`volatile`，可热切换：
+
+- **`auto`**：四类自动触发照常工作。
+- **`manual`**：四类自动触发全部关闭，只保留手动 `/dcp compact`（`/dcp prune`、`/dcp set` 照常）；`/compact` 不受影响（它归官方引擎）。进入 `manual` 日志打一行 `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`；切回 `auto` 打 `automatic compaction resumed`。
+- **会话内切换**：`/dcp set mode manual` / `/dcp set mode auto`（也接受 `/dcp set mode 手动`、`/dcp set mode 自动`），只改本次运行，不改配置；`/dcp status` 在 `manual` 时显示 `自动压缩：关（mode: manual；/dcp compact 仍可用）`（英文 `auto: off (mode: manual; /dcp compact still works)`）。
+- 与继承自基类的 `auto: false` 效果相近，区别是 `mode` 为 `volatile`：面板保存或 `setMode` 即可热切换，无需重挂载。
+- **持久化限制**：dsh-dcp 只挂在 home patch（`npx dsh-dcp-setup` 不带参数的默认目标）或命令行 overlay 时，宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`，只改本次运行；要持久化请用 bundle 安装或 `npx dsh-dcp-setup --profile <名字>`。详见 [docs/mode-interface.md](docs/mode-interface.md)。
+
+## 给插件作者：`dshDcp` 服务
+
+dsh-dcp 在入口 ctx 暴露切换接口，其它插件可读取并切换 `mode`：
+
+```js
+const dsh = ctx.get('dshDcp')
+if (dsh) await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+```
+
+- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；切换后按返回的 `persisted` 记录结果，退出时用 `ctx.effect` 恢复。
+- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason })`）；错误码 `invalid-mode` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
+- 完整契约、选项、错误码、示例与已知限制：[docs/mode-interface.md](docs/mode-interface.md)。
+
 ## 开启
 
 装上即生效（默认值可用），压缩按五类触发自动发生：
@@ -118,6 +141,7 @@ npx dsh-dcp-setup                   # 安全脚本：带日期备份 → 只追�
 ## 更多细节
 
 - **配置全表、`/dcp` 命令全表、触发机制、卸载与已知边界** — [中文](docs/configuration.md) · [English](docs/configuration.en.md)
+- **给插件作者的 `dshDcp` 服务与 `@aiwayds/dsh-dcp/mode` 导出** — [中文](docs/mode-interface.md) · [English](docs/mode-interface.en.md)
 - **不做语义归纳**：dsh-dcp 保留"出现过的事实"，不"理解"代码；需要深度语义摘要请继续用官方 `compaction-basic`。`/compact` 归根作用域上的引擎（默认官方 `compaction-basic`），检查点卡片与基础超长工具结果截断仍由 dsh 宿主负责；dsh-dcp 额外提供重复调用与陈旧报错的零 LLM 表面剪枝。
 
 <div align="center">

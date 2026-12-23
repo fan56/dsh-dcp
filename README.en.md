@@ -24,7 +24,7 @@
 - **CJK-friendly.** User text, paths, commands and errors are kept verbatim, not re-transcribed into English; tokens are priced at real CJK density, so Chinese sessions are not starved of budget.
 - **Inherits all official safety.** Pressure triggers, retained tail, transaction locks and tool-pairing boundaries are dsh's own machinery, and the checkpoint format stays mutually compatible with the stock backend.
 - **Five automatic triggers.** Pressure, overflow recovery, round interval, model switch, manual — pressure/overflow are inherited; round interval and model switch are new in this plugin; subagent sessions count and fire independently.
-- **One `/dcp` command (English & Chinese).** Bare `/dcp` compacts now; supports `compact|压缩`, `prune|剪枝`, `context|上下文`, `status|状态`, `help|帮助`, and `set|设置 <key> <value>` (seventeen knobs, Chinese boolean aliases included). Replies in Chinese when `language: zh` or when a Chinese subcommand is used.
+- **One `/dcp` command (English & Chinese).** Bare `/dcp` compacts now; supports `compact|压缩`, `prune|剪枝`, `context|上下文`, `status|状态`, `help|帮助`, and `set|设置 <key> <value>` (eighteen knobs, including `mode`; Chinese boolean aliases included). Replies in Chinese when `language: zh` or when a Chinese subcommand is used.
 - **Web & Desktop config page (sidebar entry).** Configuration lives only under the left sidebar **DCP** / **DCP 压缩** entry (three tabs: Status / Compaction strategy / Protection & advanced); the Plugins → dsh-dcp page shows the plugin's package detail (documentation, version, source) with no configuration controls. View live stats, apply one-click presets, and edit trigger/pruning/density/protection settings with instant volatile hot-reload — no restart required.
 - **Zero-LLM pre-compaction pruning.** On pressure/overflow, duplicate tool outputs and stale verbose errors are pruned first (respecting `protectedTools` and `protectedFilePatterns`); if pressure drops below threshold, full summarization is skipped altogether.
 - **Ask the agent instead.** The bundled `dsh-dcp-config` skill loads automatically when you ask the agent to tune compaction, with an interactive tuning wizard.
@@ -103,6 +103,29 @@ Both paths write the same shape: the stock `compaction-basic` stays loaded with 
 | `/dcp`, `/dcp compact` | dsh-dcp deterministic compaction (works while paused) |
 | Pressure / overflow recovery / round interval / model switch | dsh-dcp; paused while another non-official compaction engine is active |
 
+## Automatic compaction mode: auto / manual
+
+The `mode` config key (default `auto`) is the master gate for dsh-dcp's four automatic triggers (pressure, overflow recovery, round interval, model switch); it is volatile and hot-switchable:
+
+- **`auto`**: all four automatic triggers run as usual.
+- **`manual`**: all four automatic triggers are off; only manual `/dcp compact` remains (`/dcp prune` and `/dcp set` still work); `/compact` is unaffected (it belongs to the official engine). Entering `manual` logs `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`; switching back to `auto` logs `automatic compaction resumed`.
+- **Session switch**: `/dcp set mode manual` / `/dcp set mode auto` (also `手动` / `自动`) changes this run only, without writing config; `/dcp status` shows `auto: off (mode: manual; /dcp compact still works)` in `manual` (Chinese `自动压缩：关（mode: manual；/dcp compact 仍可用）`).
+- Similar in effect to the inherited base-class `auto: false`, except `mode` is volatile: saving it in the panel or calling `setMode` hot-switches without remounting.
+- **Persistence limitation**: when dsh-dcp is mounted only in the home patch (the default target of `npx dsh-dcp-setup`) or a command-line overlay, the host refuses programmatic config writes, so `setMode` returns `persisted: false, reason: 'not-writable'` and the change lasts this run only; to persist, install as a bundle or run `npx dsh-dcp-setup --profile <name>`. See [docs/mode-interface.en.md](docs/mode-interface.en.md).
+
+## For plugin authors: the `dshDcp` service
+
+dsh-dcp exposes a switch interface on the entry ctx so other plugins can read and switch `mode`:
+
+```js
+const dsh = ctx.get('dshDcp')
+if (dsh) await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+```
+
+- Service shape: `{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`; log the result according to `persisted` and restore in the `ctx.effect` cleanup.
+- Event `dsh-dcp/mode` (`(mode, previous, { persisted, reason })`); error codes `invalid-mode` / `conflict` / `not-writable` / `not-loaded`; import constants and types from `@aiwayds/dsh-dcp/mode`.
+- Full contract, options, error codes, examples and known limitations: [docs/mode-interface.en.md](docs/mode-interface.en.md).
+
 ## Turn it on
 
 It works right after install (defaults are usable) — compaction happens automatically on five triggers:
@@ -118,6 +141,7 @@ It works right after install (defaults are usable) — compaction happens automa
 ## More details
 
 - **Full config table, `/dcp` command reference, trigger mechanics, uninstall and known boundaries** — [English](docs/configuration.en.md) · [简体中文](docs/configuration.md)
+- **The `dshDcp` service for plugin authors and the `@aiwayds/dsh-dcp/mode` export** — [English](docs/mode-interface.en.md) · [简体中文](docs/mode-interface.md)
 - **No semantic summarization**: dsh-dcp preserves facts that appeared; it does not "understand" code. For deep semantic checkpoints, keep the stock `compaction-basic`. `/compact` goes to the engine in the root scope (the official `compaction-basic` by default), and checkpoint cards and basic size-based tool-result truncation remain host-owned; dsh-dcp adds zero-LLM duplicate and stale-error surface pruning.
 
 <div align="center">

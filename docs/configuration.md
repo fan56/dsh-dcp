@@ -47,6 +47,7 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 | `notice` | `false` | 压缩后在会话追加一行通知（每次约 15–25 tokens 上下文开销，默认关闭）。`/dcp set notice on` 临时开启，配置 `notice: true` 持久开启 |
 | `onModelSwitch` | `notice` | 模型切换后：`notice` 提醒执行 `/dcp compact`；`auto` 在下一个空闲点自动压缩（需上游压缩总开关 `auto` 开启，否则降级为 `notice`）；`off` 关闭 |
 | `modelSwitchMinTokens` | `32768` | 模型切换触发/提醒的上下文下限（按宿主 tokenMeter 实测计价）；`0` 关闭该门 |
+| `mode` | `auto` | 自动压缩总闸门，`volatile` 可热切换：`manual` 关闭全部四类自动触发（压力、溢出恢复、轮数、模型切换），只保留手动 `/dcp compact`；`/compact` 不受影响。与继承自基类的 `auto: false` 效果相近，但 `mode` 无需重挂载 |
 
 ### 转发给上游 compaction-basic 的键
 
@@ -68,13 +69,13 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 | `/dcp` | 立即压缩（零 LLM）；等同于 `/dcp compact` / `/dcp 压缩` |
 | `/dcp prune` / `/dcp 剪枝` | 就地剪枝重复工具结果与陈旧冗长报错（零 LLM） |
 | `/dcp context` / `/dcp 上下文` | 查看当前会话 token 分布、轮数计数与可回收剪枝空间 |
-| `/dcp status` / `/dcp 状态` | 状态块：挂载位置与共存状态（自动压缩开/暂停及原因/关、官方引擎自动压缩状态、`/compact` 归谁）、当前配置、压缩/剪枝次数、省下的 token、per-session 概览 |
+| `/dcp status` / `/dcp 状态` | 状态块：挂载位置与共存状态（自动压缩开/暂停及原因/关、官方引擎自动压缩状态、`/compact` 归谁）、当前配置、压缩/剪枝次数、省下的 token、per-session 概览。`mode: manual` 时自动压缩行显示 `自动压缩：关（mode: manual；/dcp compact 仍可用）` |
 | `/dcp help` / `/dcp 帮助`、`--help`、`-h` | 打印命令用法 |
-| `/dcp set <键> <值>` / `/dcp 设置 <键> <值>` | 会话内调参，并提示持久化写法 |
+| `/dcp set <键> <值>` / `/dcp 设置 <键> <值>` | 会话内调参，并提示持久化写法；`mode` 接受 `auto` / `manual`（也接受 `自动` / `手动`） |
 
 > **0.11.0 起语义变更**：裸 `/dcp` 由「显示状态」改为「立即压缩」，状态输出移到 `/dcp status`。
 
-**`/dcp set` 可调的十七个键**：`dedup`、`purgeErrors`、`pruneBeforeCompact`、`purgeErrorTurns`、`maxItems`、`maxItemChars`、`maxSummaryTokens`、`language`、`tokenEstimate`、`thresholdRatio`、`headroomTokens`、`retainRatio`、`retainTokens`、`roundInterval`、`notice`、`onModelSwitch`、`modelSwitchMinTokens`。布尔键接受 `on/off/true/false` 与 `开/关/开启/关闭/是/否`；`thresholdRatio` 取 (0, 1] 且必须高于 `retainRatio`；其余数值键按非负/正整数校验。`language: zh` 或输入中文子命令时输出中文。未知键或非法值直接返回错误说明，不生效。
+**`/dcp set` 可调的十八个键**：`dedup`、`purgeErrors`、`pruneBeforeCompact`、`purgeErrorTurns`、`maxItems`、`maxItemChars`、`maxSummaryTokens`、`language`、`tokenEstimate`、`thresholdRatio`、`headroomTokens`、`retainRatio`、`retainTokens`、`roundInterval`、`notice`、`onModelSwitch`、`modelSwitchMinTokens`、`mode`（`auto` / `manual`，也接受 `自动` / `手动`；只改当前会话内存）。布尔键接受 `on/off/true/false` 与 `开/关/开启/关闭/是/否`；`thresholdRatio` 取 (0, 1] 且必须高于 `retainRatio`；其余数值键按非负/正整数校验。`language: zh` 或输入中文子命令时输出中文。未知键或非法值直接返回错误说明，不生效。
 
 **典型输出**：
 
@@ -83,7 +84,7 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 Compacted 42 history items (~613 tokens) deterministically — no LLM call used.
 
 > /dcp status
-dsh-dcp 0.19.0 — deterministic compaction backend (zero LLM summarization calls)
+dsh-dcp 0.20.0 — deterministic compaction backend (zero LLM summarization calls)
 config: dedup=true purgeErrors=true maxItems=10 maxItemChars=200 maxSummaryTokens=2048 language=zh tokenEstimate=cjk protectedTools=[write, edit, apply_patch] thresholdRatio=0.7 roundInterval=50 notice=false onModelSwitch=notice minTokens=32768
 stats: 2 compactions, ~666 tokens shadowed, 2 LLM summary calls avoided
 per-session: session-1 (2 compactions, ~666 tokens)
@@ -92,6 +93,7 @@ last compaction: 2026/12/22 10:00:00
 
 - `/dcp compact` 无可压历史时输出 `No compactable history yet.`；失败按原因返回 `busy` / `cancelled` / `changed` / `summary` / `commit` / `persistence` 六种文案，会话内容不变。
 - `/dcp set` 的成功输出附带持久化提示：把同样的键值写进 `~/.dsh/cordis.patch.yml` 挂载块的 `config:` 段。
+- `/dcp set mode manual|auto` 只改当前会话内存、不写配置；`/dcp status` 在 `manual` 时显示 `自动压缩：关（mode: manual；/dcp compact 仍可用）`。持久化用 Web/Desktop 面板、插件接口 `dshDcp.setMode` 或挂载块 `config:` 里的 `mode`。
 - `status` 的 per-session 概览列出每个发生过压缩的会话（含 subagent，独立计数），已销毁的会话自动消失；一行封顶，最多显示前 10 个，超出显示 `+N more`。
 - `status` 还包含共存相关的几行：挂载位置（隔离 / 根 / 替换式）、dsh-dcp 自动压缩状态（开 / 暂停及原因 / 关）、官方引擎自动压缩状态、`/compact` 归谁（dsh-dcp / 官方 / 其他 / 无）。
 
@@ -104,6 +106,8 @@ last compaction: 2026/12/22 10:00:00
 | 轮数 | 累计 `roundInterval` 条 assistant message（一条 = 一次 LLM 往返，每轮工具迭代各算一条） | 到达条数后在第一个空闲点触发（阈值之下也压）；`busy`/`cancelled` 保留累计，下次空闲点重试；`0` 关闭；需上游总开关 `auto` 开启 |
 | 模型切换 | 会话实际路由的 provider/model 变化 | 折叠每请求的 `request/context` 路由快照，覆盖所有切换入口（TUI `/model`、Web 客户端、默认模型设置变更）；首个请求只播种基线 |
 | 手动 | `/dcp`、`/dcp compact`；`/compact` 归根作用域引擎 | `/dcp`、`/dcp compact` 随时可用（暂停期间也可用）；`/compact` 默认调官方引擎（LLM 摘要） |
+
+- **`mode: manual`** 关闭上表四类自动触发（压力、溢出恢复、轮数、模型切换），只保留手动命令；`/compact` 不受影响（它归根作用域引擎）。见配置键 `mode`。
 
 **模型切换的两道门控**（`notice` 与 `auto` 都要过）：
 
@@ -147,6 +151,20 @@ npx dsh-dcp-setup --remove /path/to/cordis.patch.yml
 ## 内置 skill
 
 随包注册 `dsh-dcp-config` skill（`skills/dsh-dcp-config/SKILL.md`，经 `ctx.skills.registerProvider`）：会话里涉及压缩、`/dcp`、调参时指南自动加载，含 `ask_user_question` 交互式调参向导与 `config:` 段持久化写法。
+
+## 给插件作者的接口
+
+其它插件通过入口 ctx 的服务 `ctx.get('dshDcp')` 读取/切换 `mode`：
+
+```js
+const dsh = ctx.get('dshDcp')
+if (dsh) await dsh.setMode('manual') // { mode, previous, persisted, reason?, revision? }
+```
+
+- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；`setMode` 先改内存再写配置，返回 `persisted` / `reason` / `revision`。
+- 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason })`）；错误码 `invalid-mode` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
+- 已知限制：条目只挂在 home patch 或命令行 overlay 时，宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`；要持久化请用 bundle 安装或 `npx dsh-dcp-setup --profile <名字>`。
+- 完整契约、选项、错误码、示例与限制说明：[mode-interface.md](mode-interface.md)。
 
 ## 开发
 

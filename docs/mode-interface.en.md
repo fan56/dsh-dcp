@@ -37,7 +37,7 @@ interface DshDcpService {
 | `auto` (default) | All four automatic trigger paths run: pressure, context-overflow recovery, round interval (`roundInterval`), and model switch (`onModelSwitch: auto`). |
 | `manual` | All four automatic trigger paths are off; manual commands (`/dcp compact`, `/dcp prune`, `/dcp set …`) still work. dsh-dcp starts no automatic compaction on its own. |
 
-After a switch, dsh-dcp immediately re-evaluates its yield gate and logs the transition once (entering `manual`: “automatic compaction is off (mode: manual)”; returning to `auto`: “automatic compaction resumed”).
+After a switch, dsh-dcp immediately re-evaluates its yield gate and logs the transition once (entering `manual`: `dsh-dcp: automatic compaction is off (mode: manual); /dcp compact still works`; returning to `auto`: `dsh-dcp: automatic compaction resumed`).
 
 ## 3. `setMode` options and return value
 
@@ -98,9 +98,9 @@ ctx.on('dsh-dcp/mode', (mode, previous, info) => {
 ## 6. Persistence and known limitations
 
 - `setMode` persists through the host `settings` service: a successful write updates the profile's `cordis.patch.yml` (namespace is dsh-dcp's entry id, `dsh-dcp` by default for an insert mount), without remounting the engine, and survives a restart.
-- **Known limitation (entry inserted only in the home patch)**: when the dsh-dcp entry is inserted only in the home patch (`~/.dsh/cordis.patch.yml`), host `settings.mutate` rejects the write (typically `Configuration for "dsh-dcp" is overridden by a home patch or command-line overlay`); the default `setMode` returns `persisted: false, reason: 'not-writable'` (the in-memory change lasts this session only), and `persist: 'required'` throws `not-writable` with that reason in `detail`. To persist the mode, mount dsh-dcp in the profile patch or a bundle.
+- **Known limitation (entry only in the home patch or a command-line overlay)**: when the dsh-dcp entry is inserted only in the home patch (`~/.dsh/cordis.patch.yml`, the default target of `npx dsh-dcp-setup`) or in a command-line overlay, host `settings.mutate` rejects the write (typically `Configuration for "dsh-dcp" is overridden by a home patch or command-line overlay`); the default `setMode` returns `persisted: false, reason: 'not-writable'` (the in-memory change lasts this session only), and `persist: 'required'` throws `not-writable` with that reason in `detail`. To persist the mode, install as a bundle (`dsh plugin add @aiwayds/dsh-dcp`) or use `npx dsh-dcp-setup --profile <name>` to target a specific profile's patch (or edit the profile's `cordis.patch.yml` directly).
 - Hosts without a `settings` service (e.g. `sdk-minimal`) take the same “not writable” path.
-- `/dcp set mode manual|auto` changes only the current session's memory and **does not write config**; use `setMode` or edit the config file to persist.
+- `/dcp set mode manual|auto` (also accepts `手动` / `自动`) changes only the current session's memory and **does not write config**; use `setMode` or edit the config file to persist.
 - To guard against concurrent overwrites, pass the namespace's `revision` from `settings.describe()` as `expectedRevision`; a mismatch yields `conflict`.
 
 ## 7. Minimal example (live-compact-style plugin)
