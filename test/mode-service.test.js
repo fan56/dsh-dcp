@@ -29,6 +29,13 @@ function engineCtx(options = {}) {
 
 const signal = () => new AbortController().signal
 const fakeResult = () => ({ shadowedSeqs: [1, 2], shadowedTokenCount: 500, summarySeq: 7 })
+const flush = () => new Promise((resolve) => setImmediate(resolve))
+function deferred() {
+  /** @type {(value?: unknown) => void} */
+  let resolve = () => {}
+  const promise = new Promise((r) => { resolve = r })
+  return { promise, resolve }
+}
 
 async function withStubbedSuper(name, stub, fn) {
   const proto = BasicCompactionEngine.prototype
@@ -51,26 +58,36 @@ function fakeSession(id) {
 
 /**
  * Settings service double: describe() reports a revision that advances on a
- * successful mutate; expectedRevision is checked like the host does.
+ * successful mutate; expectedRevision is checked like the host does. A
+ * successful mutate also applies the ops to `value` (the file contents) and
+ * runs `onCommit` so tests can model the host emitting `loader/volatile-update`.
+ *
+ * @param {{ revision?: number, namespace?: string, value?: Record<string, any> }} [options]
  */
-function createSettings({ revision = 0, namespace = 'dsh-dcp' } = {}) {
+function createSettings({ revision = 0, namespace = 'dsh-dcp', value = { mode: 'auto' } } = {}) {
   /** @type {{ mutate: Array<{ ns: string, ops: unknown[], expected: number | undefined }>, describe: number[] }} */
   const calls = { mutate: [], describe: [] }
+  const state = /** @type {Record<string, any>} */ ({ ...value })
   let currentRevision = revision
   /** @type {Error | null} */
   let failNext = null
+  /** @type {(() => void) | null} */
+  let onCommit = null
+  /** @type {(() => Promise<void> | void) | null} */
+  let beforeResolve = null
   const service = {
     describe() {
       calls.describe.push(currentRevision)
-      return [{ ns: namespace, revision: currentRevision, value: { mode: 'auto' } }]
+      return [{ ns: namespace, revision: currentRevision, value: { ...state } }]
     },
     /**
      * @param {string} ns
      * @param {unknown[]} ops
-     * @param {number | undefined} expected
+     * @param {number} [expected]
      */
     async mutate(ns, ops, expected) {
       calls.mutate.push({ ns, ops, expected })
+      if (beforeResolve) await beforeResolve()
       if (failNext) {
         const rejection = failNext
         failNext = null
@@ -84,18 +101,50 @@ function createSettings({ revision = 0, namespace = 'dsh-dcp' } = {}) {
         taggedConflict.actual = currentRevision
         throw conflict
       }
+      for (const op of /** @type {any[]} */ (ops)) {
+        if (op && op.op === 'set' && Array.isArray(op.path) && op.path.length === 1) {
+          state[op.path[0]] = op.value
+        }
+      }
       currentRevision += 1
+      if (onCommit) onCommit()
     },
   }
   return {
     calls,
     service,
+    value: state,
     get revision() { return currentRevision },
     /** @param {Error} error */
     failNext(error) { failNext = error },
     /** @param {number} next */
     setRevision(next) { currentRevision = next },
+    /** @param {() => void} handler */
+    onCommit(handler) { onCommit = handler },
+    /** @param {() => Promise<void> | void} handler */
+    beforeResolve(handler) { beforeResolve = handler },
   }
+}
+
+/** A `[kRawConfig]`-shaped object with volatile reference boxes (real host shape). */
+function boxedConfig(settings) {
+  return {
+    mode: { get: () => settings.value.mode },
+    dedup: { get: () => settings.value.dedup ?? true },
+  }
+}
+
+/** Wire a settings double to a mock ctx so a successful write emits the loader event. */
+function wireHost(ctx, settings) {
+  settings.onCommit(() => ctx.emit('loader/volatile-update'))
+  return settings
+}
+
+/** Find the engine's internal raw-config reference without importing private symbols. */
+function rawConfigOf(engine) {
+  const key = Object.getOwnPropertySymbols(engine).find((symbol) => symbol.description === 'dsh-dcp.rawConfig')
+  assert.ok(key, 'engine stores its raw config under a symbol')
+  return engine[key]
 }
 
 function conflictError() {
@@ -139,6 +188,7 @@ test('DcpModeError carries code, message, optional detail and canonical constant
   assert.equal(DCP_MODE_EVENT, 'dsh-dcp/mode')
   assert.deepEqual(DCP_MODE_ERROR_CODES, {
     invalidMode: 'invalid-mode',
+    invalidOptions: 'invalid-options',
     conflict: 'conflict',
     notWritable: 'not-writable',
     notLoaded: 'not-loaded',
@@ -204,14 +254,17 @@ test('duplicate dshDcp provider never fails engine startup and logs one warning'
 
 // ---- setMode success path ----
 
-test('setMode(manual) persists through settings.mutate, emits the event and closes the gate immediately', async () => {
+test('setMode(manual) persists through settings.mutate, leaves raw config untouched, emits the event and closes the gate', async () => {
   const info = []
   const settings = createSettings({ revision: 5 })
-  const raw = { mode: 'auto', dedup: true }
   const ctx = engineCtx({
     services: { settings: settings.service },
     logger: { info: (text) => info.push(String(text)), warn: () => {} },
   })
+  wireHost(ctx, settings)
+  const raw = boxedConfig(settings)
+  const descriptorBefore = Object.getOwnPropertyDescriptor(raw, 'mode')
+  const boxBefore = raw.mode
   const engine = new DcpEngine(ctx, raw)
   const api = ctx.get('dshDcp')
   const events = []
@@ -232,8 +285,18 @@ test('setMode(manual) persists through settings.mutate, emits the event and clos
   })
   assert.equal(engine.dcp.mode, 'manual')
   assert.equal(api.getMode(), 'manual')
-  assert.equal(raw.mode, 'manual')
-  assert.deepEqual(events, [['manual', 'auto', { persisted: true, reason: undefined }]])
+  // The volatile reference box on [kRawConfig] must never be replaced.
+  assert.deepEqual(Object.getOwnPropertyDescriptor(raw, 'mode'), descriptorBefore)
+  assert.equal(raw.mode, boxBefore)
+  assert.equal(raw.mode.get(), 'manual')
+  assert.equal(rawConfigOf(engine), raw)
+  assert.deepEqual(events, [['manual', 'auto', { persisted: true }]])
+
+  // A volatile update for another key after persistence keeps manual.
+  await settings.service.mutate('dsh-dcp', [{ op: 'set', path: ['dedup'], value: false }])
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.equal(engine.dcp.dedup, false)
+  assert.deepEqual(Object.getOwnPropertyDescriptor(raw, 'mode'), descriptorBefore)
 
   const entered = info.filter((line) => line.includes('automatic compaction is off (mode: manual)'))
   assert.equal(entered.length, 1, 'transition log emitted by kShouldYield immediately')
@@ -247,13 +310,6 @@ test('setMode(manual) persists through settings.mutate, emits the event and clos
     assert.equal(await engine.compactIfNeeded(agent, 'pressure', signal()), null)
   })
   assert.equal(superCalls, 0, 'gate is closed on the next pressure trigger')
-
-  // A later volatile update for another key re-reads raw config; because
-  // setMode updated raw.mode, mode stays manual.
-  raw.dedup = false
-  ctx.emit('loader/volatile-update')
-  assert.equal(engine.dcp.mode, 'manual')
-  assert.equal(engine.dcp.dedup, false)
 })
 
 test('setMode with a matching expectedRevision forwards it and returns the new revision', async () => {
@@ -290,10 +346,11 @@ test('setMode manual then auto logs both transitions and re-opens the gate immed
 
 // ---- persistence opt-outs and failures ----
 
-test('persist:false changes memory without calling settings.mutate', async () => {
+test('persist:false changes memory without calling settings.mutate and survives unrelated volatile updates', async () => {
   const settings = createSettings({ revision: 3 })
-  const raw = { mode: 'auto' }
   const ctx = engineCtx({ services: { settings: settings.service } })
+  wireHost(ctx, settings)
+  const raw = boxedConfig(settings)
   const engine = new DcpEngine(ctx, raw)
   const api = ctx.get('dshDcp')
   const events = []
@@ -308,16 +365,47 @@ test('persist:false changes memory without calling settings.mutate', async () =>
   })
   assert.equal(settings.calls.mutate.length, 0)
   assert.equal(engine.dcp.mode, 'manual')
-  assert.equal(raw.mode, 'manual')
+  assert.equal(raw.mode.get(), 'auto', 'the raw reference box is untouched')
   assert.deepEqual(events, [['manual', 'auto', { persisted: false, reason: 'not-requested' }]])
 
-  raw.dedup = false
+  // Another key's volatile update must not flush the session-only override.
+  await settings.service.mutate('dsh-dcp', [{ op: 'set', path: ['dedup'], value: false }])
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.equal(engine.dcp.dedup, false)
+  assert.equal(api.getMode(), 'manual')
+})
+
+test('the runtime override clears when another writer changes the file mode', async () => {
+  const settings = createSettings({ revision: 3, value: { mode: 'manual', dedup: true } })
+  const ctx = engineCtx({ services: { settings: settings.service } })
+  wireHost(ctx, settings)
+  const raw = boxedConfig(settings)
+  const engine = new DcpEngine(ctx, raw)
+  const api = ctx.get('dshDcp')
+
+  const result = await api.setMode('manual', { persist: false })
+  assert.deepEqual(result, {
+    mode: 'manual',
+    previous: 'manual',
+    persisted: false,
+    reason: 'not-requested',
+  })
+  // A volatile update for another key keeps the override alive.
+  await settings.service.mutate('dsh-dcp', [{ op: 'set', path: ['dedup'], value: false }])
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.equal(api.getMode(), 'manual')
+
+  // The file's mode changes underneath us: the override is cleared.
+  settings.value.mode = 'auto'
   ctx.emit('loader/volatile-update')
-  assert.equal(engine.dcp.mode, 'manual', 'raw.mode was updated so volatile sync keeps manual')
+  assert.equal(raw.mode.get(), 'auto')
+  assert.equal(engine.dcp.mode, 'auto')
+  assert.equal(api.getMode(), 'auto')
 })
 
 test('missing settings service reports persisted:false not-writable and keeps memory; required rolls back', async () => {
-  const raw = { mode: 'auto' }
+  let fileMode = 'auto'
+  const raw = { mode: { get: () => fileMode } }
   const ctx = engineCtx()
   const engine = new DcpEngine(ctx, raw)
   const api = ctx.get('dshDcp')
@@ -332,7 +420,7 @@ test('missing settings service reports persisted:false not-writable and keeps me
     reason: 'not-writable',
   })
   assert.equal(engine.dcp.mode, 'manual')
-  assert.equal(raw.mode, 'manual')
+  assert.equal(fileMode, 'auto', 'the raw config is never written')
   assert.deepEqual(events, [['manual', 'auto', { persisted: false, reason: 'not-writable' }]])
 
   await assert.rejects(
@@ -342,8 +430,12 @@ test('missing settings service reports persisted:false not-writable and keeps me
       && error.detail === 'settings service is unavailable',
   )
   assert.equal(engine.dcp.mode, 'manual', 'failed required persist rolled back to previous')
-  assert.equal(raw.mode, 'manual')
+  assert.equal(fileMode, 'auto')
   assert.equal(events.length, 1, 'no event on a rejected write')
+  // Rollback restored the pre-call runtime override too, so a later file
+  // reload of the unchanged file keeps the manual override.
+  ctx.emit('loader/volatile-update')
+  assert.equal(engine.dcp.mode, 'manual')
 })
 
 test('settings without our namespace is treated as not-writable', async () => {
@@ -352,7 +444,8 @@ test('settings without our namespace is treated as not-writable', async () => {
     describe: () => [],
     mutate: async (...args) => { calls.push(args) },
   }
-  const raw = { mode: 'auto' }
+  let fileMode = 'auto'
+  const raw = { mode: { get: () => fileMode } }
   const ctx = engineCtx({ services: { settings } })
   const engine = new DcpEngine(ctx, raw)
   const api = ctx.get('dshDcp')
@@ -374,13 +467,14 @@ test('settings without our namespace is treated as not-writable', async () => {
       && error.detail?.includes('not configurable'),
   )
   assert.equal(engine.dcp.mode, 'manual')
-  assert.equal(raw.mode, 'manual')
+  assert.equal(fileMode, 'auto')
 })
 
 test('host rejecting mutate keeps memory by default and rolls back with persist:required', async () => {
   const settings = createSettings({ revision: 4 })
   settings.failNext(new Error('Configuration for "dsh-dcp" is overridden by a home patch'))
-  const raw = { mode: 'auto' }
+  let fileMode = 'auto'
+  const raw = { mode: { get: () => fileMode } }
   const ctx = engineCtx({ services: { settings: settings.service } })
   const engine = new DcpEngine(ctx, raw)
   const api = ctx.get('dshDcp')
@@ -395,7 +489,7 @@ test('host rejecting mutate keeps memory by default and rolls back with persist:
     reason: 'not-writable',
   })
   assert.equal(engine.dcp.mode, 'manual')
-  assert.equal(raw.mode, 'manual')
+  assert.equal(fileMode, 'auto')
   assert.deepEqual(events, [['manual', 'auto', { persisted: false, reason: 'not-writable' }]])
 
   settings.failNext(new Error('Configuration for "dsh-dcp" is overridden by a home patch'))
@@ -406,7 +500,7 @@ test('host rejecting mutate keeps memory by default and rolls back with persist:
       && error.detail === 'Configuration for "dsh-dcp" is overridden by a home patch',
   )
   assert.equal(engine.dcp.mode, 'manual')
-  assert.equal(raw.mode, 'manual')
+  assert.equal(fileMode, 'auto')
   assert.equal(events.length, 1)
 })
 
@@ -486,6 +580,211 @@ test('setMode rejects invalid mode values without mutating memory or settings', 
   assert.equal(engine.dcp.mode, 'auto')
   assert.equal(raw.mode, 'auto')
   assert.equal(settings.calls.mutate.length, 0)
+})
+
+// ---- serialization, conditional rollback, unload and option validation ----
+
+test('setMode calls are serialized per engine: the second mutate waits and events follow call order', async () => {
+  const first = deferred()
+  const second = deferred()
+  const gates = [first.promise, second.promise]
+  let mutateCount = 0
+  let revision = 0
+  let ctx
+  const files = { mode: 'auto' }
+  const settings = {
+    describe: () => [{ ns: 'dsh-dcp', revision, value: { ...files } }],
+    async mutate(ns, ops) {
+      const index = mutateCount
+      mutateCount += 1
+      await gates[index]
+      files.mode = /** @type {any} */ (ops[0]).value
+      revision += 1
+      ctx.emit('loader/volatile-update')
+    },
+  }
+  ctx = engineCtx({ services: { settings } })
+  const raw = { mode: { get: () => files.mode } }
+  const engine = new DcpEngine(ctx, raw)
+  const api = ctx.get('dshDcp')
+  const events = []
+  ctx.on(DCP_MODE_EVENT, (...args) => events.push(args))
+
+  const p1 = api.setMode('manual')
+  const p2 = api.setMode('auto')
+  await flush()
+  assert.equal(mutateCount, 1, 'the second setMode must not reach mutate while the first is in flight')
+
+  first.resolve()
+  const r1 = await p1
+  assert.deepEqual(r1, { mode: 'manual', previous: 'auto', persisted: true, revision: 1 })
+  assert.deepEqual(events.map((event) => event.slice(0, 2)), [['manual', 'auto']])
+  await flush()
+  assert.equal(mutateCount, 2, 'the second setMode runs only after the first settles')
+
+  second.resolve()
+  const r2 = await p2
+  assert.deepEqual(r2, { mode: 'auto', previous: 'manual', persisted: true, revision: 2 })
+  assert.deepEqual(events.map((event) => event.slice(0, 2)), [['manual', 'auto'], ['auto', 'manual']])
+  assert.equal(events[1][1], 'manual', 'previous is the value inside the queue, not the call-time snapshot')
+  assert.equal(engine.dcp.mode, 'auto')
+  assert.equal(api.getMode(), 'auto')
+})
+
+test('a failed required write does not roll back when later work already moved memory', async () => {
+  const gate = deferred()
+  const settings = createSettings({ revision: 1 })
+  settings.beforeResolve(() => gate.promise)
+  settings.failNext(new Error('blocked by host'))
+  const ctx = engineCtx({ services: { settings: settings.service } })
+  wireHost(ctx, settings)
+  const raw = boxedConfig(settings)
+  const engine = new DcpEngine(ctx, raw)
+  const api = ctx.get('dshDcp')
+  const events = []
+  ctx.on(DCP_MODE_EVENT, (...args) => events.push(args))
+
+  const pending = api.setMode('manual', { persist: 'required' })
+  await flush()
+  assert.equal(engine.dcp.mode, 'manual')
+  // A later runtime switch moves memory away from the value this call set.
+  engine.setSessionMode('auto')
+  gate.resolve()
+  await assert.rejects(
+    pending,
+    (error) => error instanceof DcpModeError && error.code === DCP_MODE_ERROR_CODES.notWritable,
+  )
+  assert.equal(engine.dcp.mode, 'auto', 'rollback skipped: memory is no longer the value this call set')
+  assert.equal(events.length, 0)
+  // The later call's override also survives the failed call's bookkeeping.
+  ctx.emit('loader/volatile-update')
+  assert.equal(engine.dcp.mode, 'auto')
+  assert.equal(api.getMode(), 'auto')
+})
+
+test('unloading while mutate is in flight skips memory changes and the mode event', async () => {
+  {
+    const gate = deferred()
+    const settings = createSettings({ revision: 1 })
+    settings.beforeResolve(() => gate.promise)
+    const ctx = engineCtx({ services: { settings: settings.service } })
+    wireHost(ctx, settings)
+    const raw = boxedConfig(settings)
+    const engine = new DcpEngine(ctx, raw)
+    const api = ctx.get('dshDcp')
+    const events = []
+    ctx.on(DCP_MODE_EVENT, (...args) => events.push(args))
+
+    const pending = api.setMode('manual')
+    await flush()
+    assert.equal(settings.calls.mutate.length, 1)
+    disposeService(ctx)
+    gate.resolve()
+    const result = await pending
+    assert.deepEqual(result, { mode: 'manual', previous: 'auto', persisted: true, revision: 2 })
+    assert.equal(events.length, 0, 'no mode event after unload')
+    assert.equal(engine.dcp.mode, 'manual')
+  }
+  {
+    const gate = deferred()
+    const settings = createSettings({ revision: 1 })
+    settings.beforeResolve(() => gate.promise)
+    settings.failNext(new Error('blocked by host'))
+    const ctx = engineCtx({ services: { settings: settings.service } })
+    wireHost(ctx, settings)
+    const raw = boxedConfig(settings)
+    const engine = new DcpEngine(ctx, raw)
+    const api = ctx.get('dshDcp')
+    const events = []
+    ctx.on(DCP_MODE_EVENT, (...args) => events.push(args))
+
+    const pending = api.setMode('manual', { persist: 'required' })
+    await flush()
+    assert.equal(engine.dcp.mode, 'manual')
+    disposeService(ctx)
+    gate.resolve()
+    await assert.rejects(
+      pending,
+      (error) => error instanceof DcpModeError && error.code === DCP_MODE_ERROR_CODES.notWritable,
+    )
+    assert.equal(engine.dcp.mode, 'manual', 'no rollback after unload')
+    assert.equal(events.length, 0)
+  }
+})
+
+test('setMode rejects invalid options with invalid-options and persist:false ignores expectedRevision', async () => {
+  const settings = createSettings({ revision: 4 })
+  const ctx = engineCtx({ services: { settings: settings.service } })
+  const engine = new DcpEngine(ctx, boxedConfig(settings))
+  const api = ctx.get('dshDcp')
+  const invalid = [
+    () => api.setMode('manual', { persist: 'bogus' }),
+    () => api.setMode('manual', { expectedRevision: '0' }),
+    () => api.setMode('manual', { expectedRevision: -1 }),
+    () => api.setMode('manual', { expectedRevision: 1.5 }),
+    () => api.setMode('manual', null),
+    () => api.setMode('manual', 42),
+    () => api.setMode('manual', []),
+  ]
+  for (const call of invalid) {
+    await assert.rejects(
+      call(),
+      (error) => error instanceof DcpModeError && error.code === DCP_MODE_ERROR_CODES.invalidOptions,
+    )
+  }
+  assert.equal(engine.dcp.mode, 'auto')
+  assert.equal(settings.calls.mutate.length, 0)
+  assert.equal(settings.calls.describe.length, 0, 'invalid options reject before any settings preflight')
+
+  const settings2 = createSettings({ revision: 4 })
+  const ctx2 = engineCtx({ services: { settings: settings2.service } })
+  const engine2 = new DcpEngine(ctx2, boxedConfig(settings2))
+  const api2 = ctx2.get('dshDcp')
+  const result = await api2.setMode('manual', { persist: false, expectedRevision: 999 })
+  assert.deepEqual(result, {
+    mode: 'manual',
+    previous: 'auto',
+    persisted: false,
+    reason: 'not-requested',
+  })
+  assert.equal(settings2.calls.mutate.length, 0)
+  assert.equal(settings2.calls.describe.length, 0, 'persist:false skips the revision preflight')
+  assert.equal(engine2.dcp.mode, 'manual')
+})
+
+test('starting in manual logs once and switching to auto logs automatic compaction resumed', async () => {
+  const info = []
+  const settings = createSettings({ revision: 1, value: { mode: 'manual', dedup: true } })
+  const ctx = engineCtx({
+    services: { settings: settings.service },
+    logger: { info: (text) => info.push(String(text)), warn: () => {} },
+  })
+  wireHost(ctx, settings)
+  const engine = new DcpEngine(ctx, boxedConfig(settings))
+  const api = ctx.get('dshDcp')
+
+  const startup = info.filter((line) => line.includes('automatic compaction is off (mode: manual)'))
+  assert.equal(startup.length, 1)
+  assert.ok(startup[0].includes('/dcp compact still works'))
+  assert.equal(engine.dcp.mode, 'manual')
+
+  const result = await api.setMode('auto')
+  assert.deepEqual(result, { mode: 'auto', previous: 'manual', persisted: true, revision: 2 })
+  assert.equal(info.filter((line) => line.includes('automatic compaction resumed')).length, 1)
+  assert.equal(info.filter((line) => line.includes('automatic compaction is off (mode: manual)')).length, 1)
+})
+
+test('parseDcpMode safely rejects null-prototype objects and the public api is frozen', () => {
+  const nullProto = Object.create(null)
+  assert.throws(
+    () => parseDcpMode(nullProto),
+    (error) => error instanceof DcpModeError && error.code === DCP_MODE_ERROR_CODES.invalidMode,
+  )
+  const ctx = engineCtx()
+  new DcpEngine(ctx, {})
+  const api = ctx.get('dshDcp')
+  assert.equal(Object.isFrozen(api), true)
+  assert.throws(() => { /** @type {any} */ (api).extra = 1 }, TypeError)
 })
 
 // ---- package exports, files and published contents ----

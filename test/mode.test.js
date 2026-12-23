@@ -278,6 +278,34 @@ test('coexistStatus and buildStatsSnapshot.coexist report manual and auto-off wi
 
 // ---- /dcp set mode integration ----
 
+test('/dcp status shows mode and /dcp set mode survives unrelated volatile updates', async () => {
+  let fileMode = 'auto'
+  let fileDedup = true
+  const ctx = engineCtx()
+  const raw = {
+    mode: { get: () => fileMode },
+    dedup: { get: () => fileDedup },
+  }
+  const engine = new DcpEngine(ctx, raw)
+  const agent = { session: fakeSession('m-status'), options: {} }
+
+  const before = await executeDcp(ctx, { rawInput: 'status', agent, signal: signal() }, engine, 'v')
+  assert.equal(before.kind, 'success')
+  assert.ok(before.text.includes('mode=auto'), `en status config line shows mode:\n${before.text}`)
+
+  const manual = await executeDcp(ctx, { rawInput: 'set mode manual', agent, signal: signal() }, engine, 'v')
+  assert.equal(manual.kind, 'success')
+  assert.equal(engine.dcp.mode, 'manual')
+  const zhStatus = await executeDcp(ctx, { rawInput: '状态', agent, signal: signal() }, engine, 'v')
+  assert.ok(zhStatus.text.includes('mode=manual'), `zh status config line shows mode:\n${zhStatus.text}`)
+
+  // Saving another key must not flush the session-only mode set through /dcp set.
+  fileDedup = false
+  ctx.emit('loader/volatile-update')
+  assert.equal(engine.dcp.mode, 'manual')
+  assert.equal(engine.dcp.dedup, false)
+})
+
 test('/dcp set mode manual/手动 closes the gate and set mode auto re-opens it', async () => {
   const ctx = engineCtx()
   const engine = new DcpEngine(ctx, { notice: true })
@@ -319,7 +347,8 @@ test('loader/volatile-update hot-switches mode between auto and manual with tran
       warn: () => {},
     },
   })
-  const raw = { mode: 'auto' }
+  let fileMode = 'auto'
+  const raw = { mode: { get: () => fileMode } }
   const engine = new DcpEngine(ctx, raw)
   const agent = { session: fakeSession('m8'), options: {} }
   let superCalls = 0
@@ -330,14 +359,14 @@ test('loader/volatile-update hot-switches mode between auto and manual with tran
     assert.deepEqual(await engine.compactIfNeeded(agent, 'pressure', signal()), fakeResult())
     assert.equal(superCalls, 1)
 
-    raw.mode = 'manual'
+    fileMode = 'manual'
     ctx.emit('loader/volatile-update')
     assert.equal(engine.dcp.mode, 'manual')
     assert.equal(await engine.compactIfNeeded(agent, 'pressure', signal()), null)
     assert.equal(superCalls, 1)
     assert.equal(info.filter((line) => line.includes('automatic compaction is off (mode: manual)')).length, 1)
 
-    raw.mode = 'auto'
+    fileMode = 'auto'
     ctx.emit('loader/volatile-update')
     assert.equal(engine.dcp.mode, 'auto')
     assert.deepEqual(await engine.compactIfNeeded(agent, 'pressure', signal()), fakeResult())

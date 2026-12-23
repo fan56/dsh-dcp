@@ -5,7 +5,7 @@ import { executeDcp } from '../lib/command.js'
 
 function mockEngine() {
   return {
-    dcp: { dedup: true, purgeErrors: true, maxItems: 10, maxItemChars: 200, maxSummaryTokens: 2048, language: 'en', tokenEstimate: 'cjk', protectedTools: [], roundInterval: 50, notice: true, onModelSwitch: 'notice', modelSwitchMinTokens: 32768 },
+    dcp: { dedup: true, purgeErrors: true, maxItems: 10, maxItemChars: 200, maxSummaryTokens: 2048, language: 'en', tokenEstimate: 'cjk', protectedTools: [], roundInterval: 50, notice: true, onModelSwitch: 'notice', modelSwitchMinTokens: 32768, mode: 'auto' },
     config: Object.freeze({ thresholdRatio: 0.8, retainRatio: 0.16 }),
     dcpStats: { compactions: 2, shadowedTokens: 1234, lastAt: null },
     pluginPath: '/x/dsh-dcp/lib/index.js',
