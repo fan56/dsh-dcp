@@ -222,6 +222,16 @@ function attachViewMethods(ctx, shared) {
     return undefined
   }
 
+  /**
+   * Minimal `ctx.provide(name, value)` mirroring cordis: register in the
+   * shared provider table, return a disposer, and reject duplicate names in
+   * the same scope.
+   * @param {string} name
+   * @param {unknown} value
+   * @returns {() => void}
+   */
+  ctx.provide = (name, value) => ctx.reflect.provide(name, value)
+
   ctx.isolate = (name, label) => {
     const parentScopes = scopesOf(ctx)
     const scopes = Object.create(parentScopes)

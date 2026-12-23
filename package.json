@@ -14,6 +14,10 @@
     "./summarizer": "./lib/summarizer.js",
     "./config": "./lib/config.js",
     "./setup": "./lib/setup.js",
+    "./mode": {
+      "types": "./types/mode.d.ts",
+      "default": "./lib/mode.js"
+    },
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
   },
@@ -22,6 +26,7 @@
     "client",
     "scripts",
     "skills",
+    "types/mode.d.ts",
     "README.md",
     "README.en.md",
     "LICENSE",
@@ -34,7 +39,7 @@
     "test": "node --test && node test/packaged-upgrade.test.mjs",
     "setup": "node scripts/setup.mjs",
     "link:closure": "node scripts/link-dsh-closure.mjs",
-    "check": "tsc --noEmit -p tsconfig.json",
+    "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.mode-types.json",
     "smoke": "node scripts/smoke-boot.mjs",
     "smoke:web": "node scripts/smoke-web-ui.mjs"
   },
