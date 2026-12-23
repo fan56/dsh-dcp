@@ -143,6 +143,20 @@ ctx.inject(['dshDcp'], (ctx) => {
 | 模型切换 | 默认追加一行提醒"建议先 `/dcp compact`"（`onModelSwitch`，可设 `auto`/`off`） |
 | 手动 | `/dcp`、`/dcp compact` 随时可用；`/compact` 归根作用域引擎（默认官方） |
 
+## 摘要函数可独立使用
+
+压缩核心 `summarizeDeterministically` 以纯函数形式从 `@aiwayds/dsh-dcp/summarizer` 导出：相同输入永远得到相同摘要，零 LLM 调用，不需要激活 dsh-dcp 插件，也不在运行时引入 Cordis。`dcp` 参数可省略或只传部分字段（缺省取包默认值），第三个参数可传入自定义 token 估算函数。入参、返回形状、预算边界与错误约定见 [摘要函数契约](docs/summarizer-contract.md)。
+
+```js
+import { summarizeDeterministically } from '@aiwayds/dsh-dcp/summarizer'
+
+const { summary } = summarizeDeterministically(
+  { messages },
+  { language: 'zh', maxSummaryTokens: 1024 },
+)
+const text = summary[0].text
+```
+
 ## 更多细节
 
 - **配置全表、`/dcp` 命令全表、触发机制、卸载与已知边界** — [中文](docs/configuration.md) · [English](docs/configuration.en.md)
