@@ -135,3 +135,43 @@ test('a ctx without isolate falls back to root registration without throwing', (
   assert.equal(ctxOf(engine), ctx)
   assert.equal(ctx.get('compaction'), engine)
 })
+
+test('coexistStatus reports mount modes, auto off and a conservative scan failure', () => {
+  const ctx = engineCtx(dcpEntry)
+  seedRootProvider(ctx, { config: { auto: false } }, 'compaction-basic', OFFICIAL_PACKAGE)
+  const isolated = new DcpEngine(ctx, { auto: false })
+  assert.deepEqual(isolated.coexistStatus(), {
+    isolated: true,
+    replacementMount: false,
+    auto: 'off',
+    pauseReason: null,
+    officialAuto: 'off',
+    compactEngine: 'official',
+    mount: 'isolated',
+  })
+
+  const rootCtx = engineCtx(dcpEntry)
+  rootCtx.isolate = undefined
+  const rootEngine = new DcpEngine(rootCtx, {})
+  assert.equal(rootEngine.coexistStatus().mount, 'root')
+  assert.equal(rootEngine.coexistStatus().isolated, false)
+
+  const replacementCtx = engineCtx(replacementEntry)
+  const replacementEngine = new DcpEngine(replacementCtx, {})
+  const replacementStatus = replacementEngine.coexistStatus()
+  assert.equal(replacementStatus.mount, 'replacement')
+  assert.equal(replacementStatus.isolated, false)
+  assert.equal(replacementStatus.replacementMount, true)
+  assert.equal(replacementStatus.compactEngine, 'mine')
+
+  const brokenCtx = engineCtx(dcpEntry)
+  brokenCtx.reflect.store = undefined
+  const brokenEngine = new DcpEngine(brokenCtx, {})
+  const brokenStatus = brokenEngine.coexistStatus()
+  assert.equal(brokenStatus.isolated, true)
+  assert.equal(brokenStatus.auto, 'paused')
+  assert.equal(brokenStatus.pauseReason, 'other-engine-unreadable')
+  assert.equal(brokenStatus.officialAuto, 'unknown')
+  assert.equal(brokenStatus.compactEngine, 'none')
+  assert.equal(brokenStatus.mount, 'isolated')
+})

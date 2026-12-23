@@ -304,3 +304,56 @@ test('/dcp supports Chinese subcommands, Chinese boolean values, and localized o
   assert.equal(zhHelpOnEn.kind, 'success')
   assert.ok(zhHelpOnEn.text.includes('用法：'))
 })
+
+test('/dcp status shows the four coexistence lines in en and zh', async () => {
+  const scenarios = [
+    {
+      status: { isolated: true, replacementMount: false, auto: 'on', pauseReason: null, officialAuto: 'off', compactEngine: 'official', mount: 'isolated' },
+      zh: ['挂载：隔离作用域（与官方引擎并存）', '自动压缩：开', '官方引擎自动压缩：关', '/compact：官方引擎'],
+      en: ['mount: isolated scope (beside the official engine)', 'auto: on', 'official engine auto: off', '/compact: official engine'],
+    },
+    {
+      status: { isolated: false, replacementMount: false, auto: 'off', pauseReason: null, officialAuto: 'on', compactEngine: 'mine', mount: 'root' },
+      zh: ['挂载：根作用域', '自动压缩：关', '官方引擎自动压缩：开', '/compact：dsh-dcp'],
+      en: ['mount: root scope', 'auto: off', 'official engine auto: on', '/compact: dsh-dcp'],
+    },
+    {
+      status: { isolated: false, replacementMount: true, auto: 'paused', pauseReason: 'other-engine', officialAuto: 'unknown', compactEngine: 'other', mount: 'replacement' },
+      zh: ['挂载：根作用域（替换式挂载）', '自动压缩：暂停——另一个压缩引擎在运行', '官方引擎自动压缩：未知', '/compact：其他压缩引擎'],
+      en: ['mount: root scope (replacement mount)', 'auto: paused — another compaction engine is active', 'official engine auto: unknown', '/compact: another compaction engine'],
+    },
+    {
+      status: { isolated: true, replacementMount: false, auto: 'paused', pauseReason: 'other-engine-unreadable', officialAuto: 'absent', compactEngine: 'none', mount: 'root' },
+      zh: ['挂载：根作用域', '自动压缩：暂停——读不到其他压缩引擎的状态', '官方引擎自动压缩：未安装', '/compact：不可用（根作用域没有压缩引擎）'],
+      en: ['mount: root scope', 'auto: paused — other compaction providers are unreadable', 'official engine auto: absent', '/compact: unavailable (no compaction engine at the root scope)'],
+    },
+  ]
+  for (const scenario of scenarios) {
+    const engine = { ...mockEngine(), coexistStatus: () => scenario.status }
+    const en = await executeDcp(identityCtx(), invocation('status'), engine, '1.2.3')
+    const zh = await executeDcp(identityCtx(), invocation('状态'), engine, '1.2.3')
+    assert.equal(en.kind, 'success')
+    assert.equal(zh.kind, 'success')
+    for (const line of scenario.en) assert.ok(en.text.includes(line), `en missing: ${line}`)
+    for (const line of scenario.zh) assert.ok(zh.text.includes(line), `zh missing: ${line}`)
+    assert.ok(!zh.text.includes('mount:'), 'zh output does not mix English lines')
+  }
+})
+
+test('/dcp status omits coexistence lines when coexistStatus is missing or throws', async () => {
+  const missing = await executeDcp(identityCtx(), invocation('status'), mockEngine(), '1.2.3')
+  assert.equal(missing.kind, 'success')
+  assert.ok(!missing.text.includes('mount:'))
+  assert.ok(!missing.text.includes('挂载：'))
+
+  const throwing = { ...mockEngine(), coexistStatus: () => { throw new Error('status boom') } }
+  const result = await executeDcp(identityCtx(), invocation('status'), throwing, '1.2.3')
+  assert.equal(result.kind, 'success')
+  assert.ok(result.text.includes('dsh-dcp 1.2.3'))
+  assert.ok(!result.text.includes('mount:'))
+
+  const nullStatus = { ...mockEngine(), coexistStatus: () => null }
+  const nullResult = await executeDcp(identityCtx(), invocation('status'), nullStatus, '1.2.3')
+  assert.equal(nullResult.kind, 'success')
+  assert.ok(!nullResult.text.includes('mount:'))
+})

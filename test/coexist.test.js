@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   OFFICIAL_PACKAGE,
   OFFICIAL_ENTRY_ID,
+  COMMAND_COMPACT_PACKAGE,
   normalizeEntryName,
   classifyProviderEntry,
   listCompactionProviders,
@@ -12,7 +13,11 @@ import {
   decideIsolation,
   officialAutoState,
   decideCompactMissing,
+  decideOfficialAutoNotice,
   buildStatusSnapshot,
+  listLoaderEntries,
+  classifyLoaderEntry,
+  buildCoexistFacts,
 } from '../lib/coexist.js'
 
 /** Build one synthetic ProviderInfo. */
@@ -608,4 +613,368 @@ test('buildStatusSnapshot never leaks raw paths, fiber refs or entry names', () 
   assert.ok(!serialized.includes('/secret/path'))
   assert.ok(!serialized.includes('third/index.js'))
   assert.equal(snapshot.pauseReason, 'other-engine')
+})
+
+// ---- loader entries / coexistence facts ----
+
+/** Build a synthetic loader plugin entry. */
+function loaderEntry(overrides = {}) {
+  return {
+    id: 'plugin',
+    options: { id: 'plugin', name: 'some-plugin' },
+    disabled: false,
+    ctx: { fiber: { state: 2 } },
+    ...overrides,
+  }
+}
+
+function officialLoaderEntry(overrides = {}) {
+  return loaderEntry({
+    id: OFFICIAL_ENTRY_ID,
+    options: { id: OFFICIAL_ENTRY_ID, name: OFFICIAL_PACKAGE },
+    ...overrides,
+  })
+}
+
+function commandCompactLoaderEntry(overrides = {}) {
+  return loaderEntry({
+    id: 'command-compact',
+    options: { id: 'command-compact', name: COMMAND_COMPACT_PACKAGE },
+    ...overrides,
+  })
+}
+
+test('listLoaderEntries reads the root loader and reports failures without throwing', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const root = { loader: { entries: () => ['a', 'b'] } }
+  root[kRoot] = root
+  const child = { [kRoot]: root }
+  assert.deepEqual(listLoaderEntries(root), { entries: ['a', 'b'], error: null })
+  assert.deepEqual(listLoaderEntries(child), { entries: ['a', 'b'], error: null })
+
+  const noLoader = listLoaderEntries({})
+  assert.deepEqual(noLoader.entries, null)
+  assert.match(String(noLoader.error), /loader/)
+
+  const nonArray = listLoaderEntries({ loader: { entries: () => ({}) } })
+  assert.deepEqual(nonArray.entries, null)
+  assert.ok(nonArray.error)
+
+  const throwing = listLoaderEntries({ loader: { entries: () => { throw new Error('loader boom') } } })
+  assert.deepEqual(throwing.entries, null)
+  assert.match(String(throwing.error), /loader boom/)
+
+  const hostile = listLoaderEntries({ get loader() { throw new Error('getter boom') } })
+  assert.deepEqual(hostile.entries, null)
+  assert.match(String(hostile.error), /getter boom/)
+  assert.deepEqual(listLoaderEntries(null), { entries: null, error: 'plugin loader unavailable' })
+})
+
+test('classifyLoaderEntry classifies official, command-compact, other and unknown entries', () => {
+  assert.equal(classifyLoaderEntry(officialLoaderEntry()), 'official')
+  assert.equal(classifyLoaderEntry(officialLoaderEntry({
+    options: { id: OFFICIAL_ENTRY_ID, name: `${OFFICIAL_PACKAGE}@0.3.0` },
+  })), 'official')
+  assert.equal(classifyLoaderEntry(officialLoaderEntry({
+    options: { id: OFFICIAL_ENTRY_ID, name: '/x/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js' },
+  })), 'official')
+  assert.equal(classifyLoaderEntry(officialLoaderEntry({
+    options: { id: OFFICIAL_ENTRY_ID, name: 'C:\\x\\node_modules\\@deepseek-ai\\dsh-compaction-basic\\lib\\index.js' },
+  })), 'official')
+
+  assert.equal(classifyLoaderEntry(commandCompactLoaderEntry()), 'command-compact')
+  assert.equal(classifyLoaderEntry(commandCompactLoaderEntry({
+    options: { id: 'command-compact', name: `${COMMAND_COMPACT_PACKAGE}@0.3.0` },
+  })), 'command-compact')
+  assert.equal(classifyLoaderEntry(commandCompactLoaderEntry({
+    options: { id: 'command-compact', name: '/x/node_modules/@deepseek-ai/dsh-command-compact/lib/index.js' },
+  })), 'command-compact')
+
+  assert.equal(classifyLoaderEntry(loaderEntry()), 'other')
+  assert.equal(classifyLoaderEntry(loaderEntry({
+    options: { id: 'dsh-dcp', name: '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js' },
+  })), 'other')
+
+  assert.equal(classifyLoaderEntry(loaderEntry({ options: {} })), 'unknown')
+  assert.equal(classifyLoaderEntry({}), 'unknown')
+  assert.equal(classifyLoaderEntry(null), 'unknown')
+  assert.equal(classifyLoaderEntry(loaderEntry({ options: { name: '' } })), 'unknown')
+  assert.equal(classifyLoaderEntry({ get options() { throw new Error('boom') } }), 'unknown')
+})
+
+test('buildCoexistFacts reports the normal installed coexistence state', () => {
+  const officialActive = provider({
+    entryId: OFFICIAL_ENTRY_ID,
+    classify: 'official',
+    sameScopeAsRoot: true,
+    impl: implConfig({ auto: false }),
+  })
+  const facts = buildCoexistFacts({
+    scan: scan({ official: [officialActive], rootActive: officialActive, rootHeld: officialActive }),
+    entries: { entries: [officialLoaderEntry(), commandCompactLoaderEntry()], error: null },
+  })
+  assert.deepEqual(facts, {
+    official: 'active',
+    officialAuto: 'off',
+    rootHeld: true,
+    commandCompact: 'enabled',
+  })
+})
+
+test('buildCoexistFacts reports a disabled, absent or failed official entry from the loader', () => {
+  const disabled = buildCoexistFacts({
+    scan: scan(),
+    entries: { entries: [officialLoaderEntry({ disabled: true }), commandCompactLoaderEntry()], error: null },
+  })
+  assert.deepEqual(disabled, {
+    official: 'disabled',
+    officialAuto: 'absent',
+    rootHeld: false,
+    commandCompact: 'enabled',
+  })
+
+  const parentDisabled = buildCoexistFacts({
+    scan: scan(),
+    entries: {
+      entries: [officialLoaderEntry({ parent: { disabled: true } }), commandCompactLoaderEntry()],
+      error: null,
+    },
+  })
+  assert.equal(parentDisabled.official, 'disabled')
+
+  const absent = buildCoexistFacts({
+    scan: scan(),
+    entries: { entries: [commandCompactLoaderEntry()], error: null },
+  })
+  assert.deepEqual(absent, {
+    official: 'absent',
+    officialAuto: 'absent',
+    rootHeld: false,
+    commandCompact: 'enabled',
+  })
+
+  const failed = buildCoexistFacts({
+    scan: scan(),
+    entries: { entries: [officialLoaderEntry({ ctx: { fiber: { state: 3 } } }), commandCompactLoaderEntry()], error: null },
+  })
+  assert.deepEqual(failed, {
+    official: 'error',
+    officialAuto: 'absent',
+    rootHeld: false,
+    commandCompact: 'enabled',
+  })
+
+  const fiberOnEntry = buildCoexistFacts({
+    scan: scan(),
+    entries: { entries: [officialLoaderEntry({ ctx: undefined, fiber: { state: 3 } }), commandCompactLoaderEntry()], error: null },
+  })
+  assert.equal(fiberOnEntry.official, 'error')
+
+  const enabledNotYetActive = buildCoexistFacts({
+    scan: scan(),
+    entries: { entries: [officialLoaderEntry({ ctx: { fiber: { state: 1 } } }), commandCompactLoaderEntry()], error: null },
+  })
+  assert.equal(enabledNotYetActive.official, 'loading')
+})
+
+test('buildCoexistFacts prefers the provider store over loader entries', () => {
+  const presetOfficial = provider({
+    entryId: 'preset-official',
+    classify: 'official',
+    impl: implConfig({ auto: true }),
+  })
+  // Store has an ACTIVE official engine, loader lists no official entry at all.
+  const facts = buildCoexistFacts({
+    scan: scan({ official: [presetOfficial] }),
+    entries: { entries: [], error: null },
+  })
+  assert.deepEqual(facts, {
+    official: 'active',
+    officialAuto: 'on',
+    rootHeld: false,
+    commandCompact: 'absent',
+  })
+
+  // Store shows the official engine still loading.
+  const loadingOfficial = provider({
+    classify: 'official',
+    state: 1,
+    isActive: false,
+    isTransitioning: true,
+    sameScopeAsRoot: true,
+    impl: implConfig({ auto: false }),
+  })
+  const loading = buildCoexistFacts({
+    scan: scan({ official: [loadingOfficial], rootHeld: loadingOfficial }),
+    entries: { entries: [officialLoaderEntry({ ctx: { fiber: { state: 1 } } }), commandCompactLoaderEntry()], error: null },
+  })
+  assert.deepEqual(loading, {
+    official: 'loading',
+    officialAuto: 'loading',
+    rootHeld: true,
+    commandCompact: 'enabled',
+  })
+})
+
+test('buildCoexistFacts reports unknown when the loader or scan is unavailable', () => {
+  const unavailable = buildCoexistFacts({
+    scan: scan(),
+    entries: { entries: null, error: 'plugin loader unavailable' },
+  })
+  assert.deepEqual(unavailable, {
+    official: 'unknown',
+    officialAuto: 'absent',
+    rootHeld: false,
+    commandCompact: 'unknown',
+  })
+
+  const officialFromStore = provider({ classify: 'official', impl: implConfig({ auto: true }) })
+  const storeOnly = buildCoexistFacts({
+    scan: scan({ official: [officialFromStore], rootActive: officialFromStore, rootHeld: officialFromStore }),
+    entries: { entries: null, error: 'plugin loader unavailable' },
+  })
+  assert.deepEqual(storeOnly, {
+    official: 'active',
+    officialAuto: 'on',
+    rootHeld: true,
+    commandCompact: 'unknown',
+  })
+
+  const scanFailed = buildCoexistFacts({
+    scan: scan({ error: 'store unavailable' }),
+    entries: { entries: [commandCompactLoaderEntry()], error: null },
+  })
+  assert.deepEqual(scanFailed, {
+    official: 'unknown',
+    officialAuto: 'unknown',
+    rootHeld: false,
+    commandCompact: 'enabled',
+  })
+
+  assert.deepEqual(buildCoexistFacts(), {
+    official: 'unknown',
+    officialAuto: 'unknown',
+    rootHeld: false,
+    commandCompact: 'unknown',
+  })
+  assert.deepEqual(buildCoexistFacts({ scan: null, entries: [] }), {
+    official: 'unknown',
+    officialAuto: 'unknown',
+    rootHeld: false,
+    commandCompact: 'absent',
+  })
+})
+
+test('buildCoexistFacts reports command-compact absent, disabled or enabled', () => {
+  const absent = buildCoexistFacts({
+    scan: scan(),
+    entries: { entries: [officialLoaderEntry()], error: null },
+  })
+  assert.equal(absent.commandCompact, 'absent')
+
+  const disabled = buildCoexistFacts({
+    scan: scan(),
+    entries: {
+      entries: [officialLoaderEntry(), commandCompactLoaderEntry({ options: { id: 'command-compact', name: COMMAND_COMPACT_PACKAGE, disabled: true } })],
+      error: null,
+    },
+  })
+  assert.equal(disabled.commandCompact, 'disabled')
+
+  const enabled = buildCoexistFacts({
+    scan: scan(),
+    entries: { entries: [officialLoaderEntry(), commandCompactLoaderEntry()], error: null },
+  })
+  assert.equal(enabled.commandCompact, 'enabled')
+})
+
+test('buildCoexistFacts treats a loading root provider as rootHeld', () => {
+  const loadingRoot = provider({
+    entryId: 'third',
+    state: 1,
+    isActive: false,
+    isTransitioning: true,
+    sameScopeAsRoot: true,
+    impl: implConfig({ auto: true }),
+  })
+  const facts = buildCoexistFacts({
+    scan: scan({ otherRoot: loadingRoot, rootHeld: loadingRoot }),
+    entries: { entries: [officialLoaderEntry({ disabled: true }), commandCompactLoaderEntry()], error: null },
+  })
+  assert.equal(facts.rootHeld, true)
+})
+
+test('decideCompactMissing stays quiet and never defers on unknown facts', () => {
+  /** @type {{ replacement: boolean, official: 'disabled', rootActive: boolean, commandCompact: 'enabled' }} */
+  const base = { replacement: false, official: 'disabled', rootActive: false, commandCompact: 'enabled' }
+  assert.deepEqual(decideCompactMissing({ ...base, official: 'unknown' }), {
+    warn: false,
+    defer: false,
+    why: 'unknown',
+  })
+  assert.deepEqual(decideCompactMissing({ ...base, commandCompact: 'unknown' }), {
+    warn: false,
+    defer: false,
+    why: 'unknown',
+  })
+  assert.deepEqual(decideCompactMissing({ ...base, official: 'unknown', replacement: true }), {
+    warn: false,
+    defer: false,
+    why: 'unknown',
+  })
+  assert.deepEqual(decideCompactMissing({ ...base, official: 'loading', commandCompact: 'unknown' }), {
+    warn: false,
+    defer: false,
+    why: 'unknown',
+  })
+})
+
+test('decideOfficialAutoNotice covers replacement, own-auto, paused, loading and on', () => {
+  /** @type {{ officialAuto: 'on', ownAuto: boolean, paused: boolean, replacement: boolean }} */
+  const base = { officialAuto: 'on', ownAuto: true, paused: false, replacement: false }
+  assert.deepEqual(decideOfficialAutoNotice({ ...base, replacement: true }), {
+    warn: false,
+    defer: false,
+    why: 'replacement-mount',
+  })
+  assert.deepEqual(decideOfficialAutoNotice({ ...base, ownAuto: false }), {
+    warn: false,
+    defer: false,
+    why: 'own-auto-off',
+  })
+  assert.deepEqual(decideOfficialAutoNotice({ ...base, paused: true }), {
+    warn: false,
+    defer: false,
+    why: 'paused',
+  })
+  assert.deepEqual(decideOfficialAutoNotice({ ...base, officialAuto: 'loading' }), {
+    warn: false,
+    defer: true,
+    why: 'loading',
+  })
+  assert.deepEqual(decideOfficialAutoNotice(base), {
+    warn: true,
+    defer: false,
+    why: 'official-auto-on',
+  })
+
+  for (const officialAuto of /** @type {const} */ (['off', 'unknown', 'absent'])) {
+    assert.deepEqual(decideOfficialAutoNotice({ ...base, officialAuto }), {
+      warn: false,
+      defer: false,
+      why: 'ok',
+    }, officialAuto)
+  }
+
+  // Earlier gates win over loading (no defer when our own auto is off or replaced).
+  assert.deepEqual(decideOfficialAutoNotice({ ...base, officialAuto: 'loading', ownAuto: false }), {
+    warn: false,
+    defer: false,
+    why: 'own-auto-off',
+  })
+  assert.deepEqual(decideOfficialAutoNotice({ ...base, officialAuto: 'loading', replacement: true }), {
+    warn: false,
+    defer: false,
+    why: 'replacement-mount',
+  })
 })
