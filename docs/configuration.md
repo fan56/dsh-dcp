@@ -22,7 +22,7 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 ```
 
 - **Bundle 方式**（`dsh plugin add @aiwayds/dsh-dcp` 或列在 profile 的 `bundles`）自动应用包内 `cordis.patch.yml`：官方 `compaction-basic` 保留加载并设 `config: { auto: false }`（只关自动压缩），另插一段 `id: dsh-dcp` 在隔离的 `compaction` 作用域挂载 dsh-dcp。
-- **setup 脚本方式**（`npx dsh-dcp-setup`）向 patch 文件追加同样的挂载块（官方 auto-off 条目 + `thresholdRatio: 0.7`、`language: zh`，见 `lib/setup.js` 的 `mountBlock()`），修改前带日期备份、幂等、只追加；旧版 setup 块中的 `disabled: true` 会在重跑时原地迁移（见「升级与迁移」）。
+- **setup 脚本方式**（`npx dsh-dcp-setup`）向 patch 文件追加同样的挂载块（官方 auto-off 条目 + `thresholdRatio: 0.7`、`language: zh`，见 `lib/setup.js` 的 `mountBlock()`），修改前带日期备份、幂等、只追加；旧版 setup 块中的 `disabled: true` 会在重跑时原地迁移，官方条目已带 `config:` 时把 `auto: false` 并入其中；行内 `config`、空 `config:` 或已有 `auto` 的块不写盘，只给出手改说明（见「升级与迁移」）。
 - **默认值口径**：`thresholdRatio: 0.7` 与 `language: zh` 是**挂载块写入的值**，不是包解析默认——不写 `config:` 时，`language` 的包默认是 `en`（`lib/config.js` 的 `DEFAULTS`），`thresholdRatio` 走上游 `compaction-basic` 默认（0.8）。手工挂载想要中文摘要必须写 `language: zh`。
 - 配置里出现未知键会直接报错（`DcpConfig: unknown key "..."`），拼写错误不会被默认值掩盖。
 
@@ -140,7 +140,7 @@ npx dsh-dcp-setup --remove --profile tui          # 指定 profile
 npx dsh-dcp-setup --remove /path/to/cordis.patch.yml
 ```
 
-`--remove` 删除 setup 写入的整块（含你调过的 config 和 setup 加的官方 `config: { auto: false }` 条目），官方引擎恢复默认；修改前同样带日期备份；手工写的挂载块（无 setup 标记注释）不受影响；删完文件为空时自动删除文件。两条 WARN：文件里若还留有 `compaction-basic` 条目，官方引擎的自动压缩会保持关闭（`config: { auto: false }`）——不是给 dsh-dcp 用的就手动删掉；同一文件里另一处 dsh-dcp 挂载不会被碰。
+`--remove` 删除 setup 写入的整块（含你调过的 config 和 setup 加的官方 `config: { auto: false }` 条目），官方引擎恢复默认；修改前同样带日期备份（精确到秒；同一秒内重复操作追加 `-1`、`-2`… 不覆盖旧备份）；手工写的挂载块（无 setup 标记注释）不受影响；块内列 0 / 基准缩进的注释、CRLF 空行和整体缩进的块都能删除；删完文件为空时自动删除文件。两条 WARN：文件里若还留有 `compaction-basic` 条目，按该条目的实际形态提示——带 `disabled: true` 时提示 `/compact` 会不可用，没有 `auto: false` 时提示官方自动压缩开着，否则说明官方自动压缩保持关闭；不是给 dsh-dcp 用的请手动删掉；同一文件里另一处 dsh-dcp 挂载不会被碰。
 
 不执行反向步骤直接卸包，patch 里的绝对路径会指向已消失的安装目录，profile 启动将以 module-not-found 失败。
 
@@ -165,9 +165,10 @@ Node 版本要求：`^24.22.3 || >=26.13.1`（`package.json` 的 `engines`）。
 ## 共存与让位
 
 - **安装默认**：官方 `compaction-basic` 保留加载、只设 `config: { auto: false }`；dsh-dcp 注册在隔离的 `compaction` 作用域，不占根上的服务名。根作用域上的服务（默认官方引擎）负责 `/compact`（调 LLM 做摘要）；`/dcp`、`/dcp compact` 是 dsh-dcp 自己的确定性压缩。
-- **让位规则**：dsh-dcp 的四类自动触发（压力、溢出恢复、轮数、模型切换）在触发时检查是否有别的非官方压缩引擎处于运行状态；有，就暂停 dsh-dcp 的自动压缩（除非那个引擎自己的 `config.auto` 明确为 `false`）。引擎配置读不到时保守地暂停并记 WARN 日志。官方引擎不参与这个判断。手动 `/dcp compact` 在暂停期间照常可用。暂停与恢复各记一行日志（只在该状态变化时记，不刷屏）。
-- **与其他压缩引擎（如 dsh-live-compact）并存**：对方占根作用域；对方要不要替换或禁用官方引擎由对方自己负责——对方禁用了官方引擎，`/compact` 就落到对方身上。安装顺序无关。
-- **替换式挂载仍然支持**（老装法：补丁条目 `id: compaction-basic` 但 `name` 指向 dsh-dcp）：根作用域空闲时 dsh-dcp 照旧注册在根上（`/compact` 跑的是 dsh-dcp），启动时打一条告警并给出迁移步骤；根被占（含仍在加载或卸载中的引擎）时改走隔离。
+- **让位规则**：dsh-dcp 的四类自动触发（压力、溢出恢复、轮数、模型切换）在触发时检查是否有别的非官方压缩引擎处于运行状态；有，就暂停 dsh-dcp 的自动压缩（除非那个引擎自己的 `config.auto` 明确为 `false`）。引擎配置读不到时保守地暂停并记 WARN 日志。官方引擎不参与这个判断。手动 `/dcp compact` 在暂停期间照常可用。在暂停状态或让位给的引擎变化时各记一行日志（不刷屏）。
+- **与其他压缩引擎（如 dsh-live-compact）并存**：对方占根作用域；对方要不要替换或禁用官方引擎由对方自己负责——对方禁用了官方引擎，`/compact` 就落到对方身上。引擎注册与让位与安装顺序无关；`config` 的最终生效值取决于补丁层序。
+- **补丁 `config` 是整体替换，生效值看层序**：补丁里条目写的 `config` 会整个替换下层同名条目的 `config`（不与下层合并）。层序为：bundle 层（按 profile `bundles` 顺序）→ profile 的 `cordis.patch.yml` → home patch（`$DSH_HOME/cordis.patch.yml`）→ `--patch` 参数。你自己给 `compaction-basic` 写 `config` 时，必须把 `auto: false` 一起写进去，否则官方自动压缩会重新打开（启动会有告警）。用 `dsh --profile <name> --dump-config` 可以核对最终生效的配置。用 `npx dsh-dcp-setup` 独立挂载时，它写入的是 home patch（最后一层），会整体替换你在更低层（bundle 层 / profile patch）给官方引擎写的 `config`——请把你需要的官方配置键一并写进 setup 块里的 `compaction-basic` 条目。
+- **替换式挂载（老装法）在当前宿主上会被补丁层跳过**：补丁条目 `id: compaction-basic` 但 `name` 指向 dsh-dcp 时，当前宿主（已验证 dsh 0.3.0-rc.1；rc.4 未验证）会直接跳过该行并打日志 `patch: name mismatch for "compaction-basic" (expected "@deepseek-ai/dsh-compaction-basic", got "..."), skipping`——结果是官方引擎保持启用、dsh-dcp 没有加载、`/dcp` 命令不存在。处理办法：把该条目的 `name` 改回 `@deepseek-ai/dsh-compaction-basic` 并加 `config: { auto: false }`，另加一段 `- insert:` 挂载 `id: dsh-dcp` / `name: '@aiwayds/dsh-dcp'`，然后重启 dsh。这不是受支持的安装方式；引擎在遇到已经物化的替换式条目时仍会注册在根作用域并打一条迁移告警（兜底说明）。
 - **状态可见性**：`/dcp status` 显示挂载位置（隔离 / 根 / 替换式）、自动压缩状态（开 / 暂停及原因 / 关）、官方引擎自动压缩状态、`/compact` 归谁。Web/Desktop 的统计接口 `/api/dsh-dcp/stats` 多一个 `coexist` 字段，只含布尔值与枚举，不含其他插件的名字或路径。
 
 | 命令 / 触发 | 归谁 |
@@ -182,7 +183,7 @@ Node 版本要求：`^24.22.3 || >=26.13.1`（`package.json` 的 `engines`）。
 
 - **官方引擎的自动压缩还开着**（两个引擎都会自动压缩）→ 在 `compaction-basic` 条目上加 `config: { auto: false }`，只保留它的手动 `/compact`。
 - **根作用域没有任何压缩引擎，`/compact` 不可用** → 重跑一次 `npx dsh-dcp-setup`（或重新启用官方引擎），让根作用域重新有引擎。
-- **检测到替换式挂载** → 按告警里的步骤把 `compaction-basic` 条目的 `name` 改回 `'@deepseek-ai/dsh-compaction-basic'` 并加 `config: { auto: false }`，再另加一段 `- insert:` 挂载 `id: dsh-dcp`。
+- **检测到替换式挂载（引擎兜底，仅当该条目已物化进树）** → 按告警里的步骤把 `compaction-basic` 条目的 `name` 改回 `'@deepseek-ai/dsh-compaction-basic'` 并加 `config: { auto: false }`，再另加一段 `- insert:` 挂载 `id: dsh-dcp` / `name: '@aiwayds/dsh-dcp'`，重启 dsh。注意当前宿主在补丁层就会跳过这种行（日志 `patch: name mismatch for "compaction-basic" ... skipping`），此时 dsh-dcp 不会加载、`/dcp` 不存在，也不会见到这条引擎告警——按上面手改即可。
 - **让位暂停** → 日志 `dsh-dcp: automatic compaction paused — another compaction engine is active (...); /dcp compact still works` 表示有别的非官方压缩引擎在跑，dsh-dcp 暂停自动压缩；恢复时记 `dsh-dcp: automatic compaction resumed`。
 
 ## 升级与迁移
@@ -190,6 +191,6 @@ Node 版本要求：`^24.22.3 || >=26.13.1`（`package.json` 的 `engines`）。
 从 0.17.x 及更早版本升级：
 
 - **bundle 方式**：升级包即拿到新补丁，无需操作。
-- **`npx dsh-dcp-setup` 独立挂载**：重跑一次同一条 setup 命令，它会把 setup 写入的 `compaction-basic` 条目的 `disabled: true` 原地迁移成 `config: { auto: false }`（迁移前做带日期的备份，文件其余内容不动，可重复执行）。**没重跑之前**：官方引擎仍被禁用，而 dsh-dcp 已进隔离区，所以 `/compact` 不可用（启动时有一条告警说明怎么做）；dsh-dcp 的自动压缩和 `/dcp compact` 都正常。
-- **用户手写的 `disabled: true`**（不带 setup 标记）不会被自动改，只提示（patch 文件已有 `compaction-basic` 条目时 setup 会输出 WARN 提醒你设成 `config: { auto: false }`）。
-- **替换式挂载**升级后仍可运行：根作用域空闲时照旧注册在根上并打迁移告警；按告警步骤或 `dsh-dcp-setup` 的提示改成并存写法即可。
+- **`npx dsh-dcp-setup` 独立挂载**：重跑一次同一条 setup 命令，它会把 setup 写入的 `compaction-basic` 条目的 `disabled: true` 原地迁移成 `config: { auto: false }`；官方条目已带块形式 `config:` 时把 `auto: false` 并入其中（作为第一个子键，用户原有的键保留；迁移写入用同目录临时文件再 rename 原子替换）。行内 `config: { ... }`、空 `config:` 或已有 `auto` 的块不写盘，只输出手改说明（删除 `disabled: true` 并在 `config` 下加 `auto: false`，或把已有的 `auto` 设为 `false`）。迁移前做带日期的备份（精确到秒，同名追加 `-1`、`-2`…），文件其余内容不动，可重复执行。**没重跑之前**：官方引擎仍被禁用，而 dsh-dcp 已进隔离区，所以 `/compact` 不可用（启动时有一条告警说明怎么做）；dsh-dcp 的自动压缩和 `/dcp compact` 都正常。
+- **用户手写的 `disabled: true`**（不带 setup 标记）不会被自动改：setup 只自动迁移它自己写入的块；如果 dsh-dcp 已挂载但仍有 `compaction-basic` 条目处于禁用状态，setup 会输出 WARN 指明该条目所在行号、`/compact` 不可用，以及手改方法（把 `disabled: true` 换成 `config: { auto: false }`，然后重启 dsh）。（patch 文件已有 `compaction-basic` 条目时 setup 也会按该条目是否禁用输出对应 WARN。）
+- **替换式挂载**在当前宿主上不会被补丁层接受：补丁条目 `id: compaction-basic` 但 `name` 指向 dsh-dcp 时，当前宿主（已验证 0.3.0-rc.1；rc.4 未验证）会跳过该行并打日志 `patch: name mismatch for "compaction-basic" (expected "@deepseek-ai/dsh-compaction-basic", got "..."), skipping`——官方引擎保持启用、dsh-dcp 没有加载、`/dcp` 不存在。按手改步骤改回官方 `name` + `config: { auto: false }` 另加 `- insert:` 挂载 `id: dsh-dcp` / `name: '@aiwayds/dsh-dcp'` 后重启。已物化的替换式条目由引擎兜底（根作用域注册 + 迁移告警），不是受支持的安装方式。
