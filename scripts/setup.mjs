@@ -7,9 +7,14 @@
  *   patch; a positional argument targets an explicit file path
  * - backs up an existing file to `<file>.bak.<YYYYMMDD-HHMM>` before touching it
  * - appends only the dsh-dcp mount block — the user's own entries and
- *   comments are never rewritten
+ *   comments are never rewritten; the official compaction engine stays loaded
+ *   with its automatic compaction switched off (config.auto: false)
  * - idempotent: skips when the mount is already present; never duplicates a
  *   `compaction-basic` entry
+ * - migrates old setup blocks in place on upgrade: a setup-written
+ *   `compaction-basic` entry with `disabled: true` becomes `config: { auto: false }`
+ *   (that single line only; the rest of the file is untouched), so `/compact`
+ *   keeps working on the official engine after the isolated-scope change
  * - refuses to double-mount: if dsh-dcp is already a bundle in any affected
  *   profile, it aborts (use `--force` to override)
  * - generates the file fresh when it does not exist
@@ -76,7 +81,7 @@ if (remove) {
     console.log(`removed the dsh-dcp mount block from ${target}`)
   }
   if (plan.text !== '' && hasEntry(plan.text, 'compaction-basic')) {
-    console.warn('WARN: a compaction-basic entry remains in this patch file — the stock LLM summarizer stays disabled; remove that entry by hand if it was only for dsh-dcp.')
+    console.warn('WARN: a compaction-basic entry remains in this patch file — the stock summarizer keeps its auto compaction switched off; remove that entry by hand if it was only for dsh-dcp.')
   }
   if (plan.text !== '' && isMounted(plan.text)) {
     console.warn('WARN: another dsh-dcp mount remains in this patch file — leaving it alone.')
@@ -92,6 +97,16 @@ if (!existed) console.log(`no ${target} — will generate a fresh patch file`)
 const plan = planPatch(text, { name: ENTRY })
 if (plan.action === 'skip') {
   console.log('dsh-dcp is already mounted in this patch file — nothing to do.')
+  if (plan.note) console.warn(`WARN: ${plan.note}`)
+  process.exit(0)
+}
+if (plan.action === 'migrate') {
+  const backup = `${target}.bak.${backupStamp()}`
+  fs.copyFileSync(target, backup)
+  console.log(`backup: ${backup}`)
+  fs.writeFileSync(target, plan.text)
+  console.log(`migrated the official compaction-basic entry from disabled: true to config: { auto: false } in ${target}`)
+  console.log('restart dsh, then run /dcp status to verify.')
   process.exit(0)
 }
 

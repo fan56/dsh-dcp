@@ -7,11 +7,12 @@ import { planPatch, planRemoval, mountBlock, isMounted, hasEntry, backupStamp, f
 
 const NAME = '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js'
 
-test('planPatch on a missing file returns create with disable + insert', () => {
+test('planPatch on a missing file returns create with official auto-off + insert', () => {
   const plan = planPatch(undefined, { name: NAME })
   assert.equal(plan.action, 'create')
   assert.ok(plan.block.includes('- id: compaction-basic'))
-  assert.ok(plan.block.includes('disabled: true'))
+  assert.ok(plan.block.includes('config:\n    auto: false'))
+  assert.ok(!plan.block.includes('disabled: true'))
   assert.ok(plan.block.includes(`- insert:`))
   assert.ok(plan.block.includes(`name: ${NAME}`))
 })
@@ -20,6 +21,8 @@ test('planPatch on an empty file patches with both entries', () => {
   const plan = planPatch('', { name: NAME })
   assert.equal(plan.action, 'patch')
   assert.ok(plan.block.includes('id: compaction-basic'))
+  assert.ok(plan.block.includes('auto: false'))
+  assert.ok(!plan.block.includes('disabled: true'))
   assert.ok(plan.block.includes('id: dsh-dcp'))
 })
 
@@ -32,9 +35,10 @@ test('planPatch never duplicates an existing compaction-basic entry', () => {
   const text = `- id: compaction-basic\n  disabled: true\n`
   const plan = planPatch(text, { name: NAME })
   assert.equal(plan.action, 'patch')
-  assert.ok(!plan.block.includes('id: compaction-basic'), 'must not re-add the disable entry')
+  assert.ok(!plan.block.includes('id: compaction-basic'), 'must not re-add the official entry')
   assert.ok(plan.block.includes('id: dsh-dcp'))
   assert.ok(plan.note, 'must warn about the existing compaction-basic entry')
+  assert.ok(plan.note.includes('config: { auto: false }'))
 })
 
 test('mountBlock appends cleanly after existing content (append-only)', () => {
@@ -85,7 +89,7 @@ test('planRemoval undoes planPatch exactly: user content preserved, nothing of o
   assert.equal(removal.removed, true)
   assert.equal(removal.text, original)
   assert.ok(!removal.text.includes('dsh-dcp'))
-  assert.ok(!removal.text.includes('compaction-basic'), 'the disable entry the setup added must go too')
+  assert.ok(!removal.text.includes('compaction-basic'), 'the official entry the setup added must go too')
 })
 
 test('planRemoval on a setup-created fresh file leaves empty text (caller deletes the file)', () => {
@@ -96,7 +100,7 @@ test('planRemoval on a setup-created fresh file leaves empty text (caller delete
 })
 
 test('planRemoval keeps user entries appended AFTER the mount block', () => {
-  const mounted = `# mine\n` + mountBlock({ name: NAME, includeDisable: true })
+  const mounted = `# mine\n` + mountBlock({ name: NAME, includeOfficial: true })
   const merged = mounted + `- id: context7\n  name: '@deepseek-ai/dsh-mcp-client'\n`
   const removal = planRemoval(merged)
   assert.equal(removal.removed, true)
@@ -105,7 +109,7 @@ test('planRemoval keeps user entries appended AFTER the mount block', () => {
 })
 
 test('planRemoval removes the block even when the user tuned config inside the insert item', () => {
-  const mounted = mountBlock({ name: NAME, includeDisable: true })
+  const mounted = mountBlock({ name: NAME, includeOfficial: true })
     .replace('thresholdRatio: 0.7', 'thresholdRatio: 0.9')
     .replace('language: zh', 'language: en')
   const removal = planRemoval(`# keep\n${mounted}- id: after\n  name: y\n`)
@@ -114,7 +118,7 @@ test('planRemoval removes the block even when the user tuned config inside the i
 })
 
 test('planRemoval is idempotent: a second run is a no-op', () => {
-  const merged = `# mine\n` + mountBlock({ name: NAME, includeDisable: true })
+  const merged = `# mine\n` + mountBlock({ name: NAME, includeOfficial: true })
   const first = planRemoval(merged)
   const second = planRemoval(first.text)
   assert.equal(second.removed, false)
@@ -134,9 +138,11 @@ test('planRemoval on undefined/empty text is a no-op', () => {
   assert.equal(planRemoval('').removed, false)
 })
 
-test('mountBlock writes the compaction-basic name guard so a host rename cannot silently disable an unrelated row', () => {
-  const block = mountBlock({ name: NAME, includeDisable: true })
+test('mountBlock writes the compaction-basic name guard so a host rename cannot silently reconfigure an unrelated row', () => {
+  const block = mountBlock({ name: NAME, includeOfficial: true })
   assert.ok(block.includes("name: '@deepseek-ai/dsh-compaction-basic'"))
+  assert.ok(block.includes('  config:\n    auto: false'))
+  assert.ok(!block.includes('disabled: true'))
 })
 
 // ---- replacement-mount detection ----
@@ -189,4 +195,121 @@ test('planPatch is idempotent on replacement-mount text', () => {
   const first = planPatch(text, { name: NAME })
   const second = planPatch(text, { name: NAME })
   assert.deepEqual(second, first)
+})
+
+// ---- old-shape setup block migration (disabled: true -> config: { auto: false }) ----
+
+const OLD_BLOCK = `\n# dsh-dcp — deterministic compaction backend (added by @aiwayds/dsh-dcp setup).\n- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n- insert:\n    - id: dsh-dcp\n      name: ${NAME}\n      config:\n        thresholdRatio: 0.7\n        language: zh\n`
+
+test('planPatch migrates an old setup block: only the disabled line changes, other bytes intact', () => {
+  const before = `# user comment\n- id: my-entry\n  name: foo\n  disabled: true\n`
+  const after = `\n# user trailer\n- id: after\n  name: bar\n`
+  const text = before + OLD_BLOCK + after
+  const plan = planPatch(text, { name: NAME })
+  assert.equal(plan.action, 'migrate')
+  assert.ok(!('block' in plan))
+  const expected = before + OLD_BLOCK
+    .replace('  disabled: true\n', '  config:\n    auto: false\n') + after
+  assert.equal(plan.text, expected)
+  assert.ok(plan.text.startsWith(before), 'user prefix byte-for-byte intact')
+  assert.ok(plan.text.endsWith(after), 'user suffix byte-for-byte intact')
+  assert.ok(plan.text.includes('dsh-dcp'), 'mount retained')
+  assert.ok(!plan.text.includes('disabled: true\n- insert'), 'old disabled line gone from the setup block')
+})
+
+test('planPatch migration is idempotent: a migrated file is skipped next time', () => {
+  const plan = planPatch(OLD_BLOCK, { name: NAME })
+  assert.equal(plan.action, 'migrate')
+  const again = planPatch(plan.text, { name: NAME })
+  assert.equal(again.action, 'skip')
+  assert.ok(!('text' in again))
+  assert.ok(!('block' in again))
+})
+
+test('planPatch migration preserves CRLF line endings and the entry indentation', () => {
+  const text = `# mine\r\n- id: x\r\n  name: y\r\n` + `\n# c (added by @aiwayds/dsh-dcp setup)\r\n- id: compaction-basic\r\n  name: '@deepseek-ai/dsh-compaction-basic'\r\n  disabled: true\r\n- insert:\r\n    - id: dsh-dcp\r\n      name: ${NAME}\r\n`
+  // note: the leading "\n" on the marker line is LF-separated in this fixture; keep everything else CRLF
+  const plan = planPatch(text, { name: NAME })
+  assert.equal(plan.action, 'migrate')
+  assert.ok(plan.text.includes("- id: compaction-basic\r\n  name: '@deepseek-ai/dsh-compaction-basic'\r\n  config:\r\n    auto: false\r\n- insert:"))
+  assert.ok(plan.text.startsWith('# mine\r\n- id: x\r\n  name: y\r\n'))
+})
+
+test('planPatch skips a setup block already in the new auto-off shape', () => {
+  const text = `# mine\n` + mountBlock({ name: NAME, includeOfficial: true })
+  const plan = planPatch(text, { name: NAME })
+  assert.equal(plan.action, 'skip')
+  assert.ok(!plan.note)
+})
+
+test('planPatch skips a setup block without an official entry (includeOfficial: false form)', () => {
+  const text = `# mine\n` + mountBlock({ name: NAME, includeOfficial: false })
+  const plan = planPatch(text, { name: NAME })
+  assert.equal(plan.action, 'skip')
+})
+
+test('planPatch does not migrate disabled: true on a user entry outside the setup block', () => {
+  const newBlock = mountBlock({ name: NAME, includeOfficial: true })
+  const userAfter = `- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n`
+  const text = `# mine\n` + newBlock + userAfter
+  const plan = planPatch(text, { name: NAME })
+  assert.equal(plan.action, 'skip')
+  assert.ok(!('text' in plan))
+})
+
+test('planPatch does not migrate disabled: true on a user entry before the setup block', () => {
+  const userBefore = `- id: compaction-basic\n  name: '@deepseek-ai/dsh-compaction-basic'\n  disabled: true\n`
+  const newBlock = mountBlock({ name: NAME, includeOfficial: true })
+  const plan = planPatch(userBefore + newBlock, { name: NAME })
+  assert.equal(plan.action, 'skip')
+})
+
+test('planPatch does not migrate a setup block whose official entry was pointed at dsh-dcp', () => {
+  const text = `# mine\n\n# dsh-dcp — deterministic compaction backend (added by @aiwayds/dsh-dcp setup).\n- id: compaction-basic\n  name: ${NAME}\n  disabled: true\n- insert:\n    - id: dsh-dcp\n      name: ${NAME}\n`
+  const plan = planPatch(text, { name: NAME })
+  assert.equal(plan.action, 'skip')
+})
+
+// ---- planRemoval handles both the new shape and the old shape ----
+
+test('planRemoval removes a new-shape setup block and preserves surrounding user bytes', () => {
+  const before = `# keep me\n- id: other\n  name: x\n`
+  const after = `- id: after\n  name: y\n`
+  const mounted = before + mountBlock({ name: NAME, includeOfficial: true }) + after
+  const removal = planRemoval(mounted)
+  assert.equal(removal.removed, true)
+  assert.equal(removal.text, before + after)
+  assert.ok(!removal.text.includes('compaction-basic'))
+  assert.ok(!removal.text.includes('dsh-dcp'))
+  assert.ok(!removal.text.includes('auto: false'))
+})
+
+test('planRemoval removes an old-shape setup block (disabled: true) and preserves user bytes', () => {
+  const before = `# keep me\n- id: other\n  name: x\n`
+  const after = `- id: after\n  name: y\n`
+  const mounted = before + OLD_BLOCK + after
+  const removal = planRemoval(mounted)
+  assert.equal(removal.removed, true)
+  assert.equal(removal.text, before + after)
+  assert.ok(!removal.text.includes('compaction-basic'))
+  assert.ok(!removal.text.includes('dsh-dcp'))
+  assert.ok(!removal.text.includes('disabled: true'))
+})
+
+test('planRemoval removes only the setup block even when a user compaction-basic entry sits before it', () => {
+  const userEntry = `# my own entry\n- id: compaction-basic\n  name: custom\n  disabled: true\n`
+  const mounted = userEntry + mountBlock({ name: NAME, includeOfficial: true })
+  const removal = planRemoval(mounted)
+  assert.equal(removal.removed, true)
+  assert.equal(removal.text, userEntry)
+})
+
+test('planRemoval removes the migrated block cleanly', () => {
+  const before = `# keep me\n`
+  const after = `- id: after\n  name: y\n`
+  const migrated = planPatch(before + OLD_BLOCK + after, { name: NAME })
+  assert.equal(migrated.action, 'migrate')
+  const removal = planRemoval(migrated.text)
+  assert.equal(removal.removed, true)
+  assert.equal(removal.text, before + after)
 })
