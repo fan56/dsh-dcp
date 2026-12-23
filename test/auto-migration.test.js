@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DcpEngine } from '../lib/index.js'
 import { OFFICIAL_PACKAGE, COMMAND_COMPACT_PACKAGE } from '../lib/coexist.js'
-import { findSetupMountFile, resolvePatchFile, candidatePatchFiles } from '../lib/patch-file.js'
+import { findSetupMountFile, resolvePatchFile, candidatePatchFiles, profileDirFromTreeFilename, planMigrationCandidates } from '../lib/patch-file.js'
 import { setupMountIds, applyMigration, planPatch } from '../lib/setup.js'
 import { createMockCtx, registerOtherEngine, listEffects } from './helpers/mock-ctx.js'
 
@@ -32,12 +32,19 @@ const HANDWRITTEN = `- id: compaction-basic
 const ENTRY_NAME = '/x/node_modules/@aiwayds/dsh-dcp/lib/index.js'
 const dcpEntry = { id: 'dsh-dcp', options: { id: 'dsh-dcp', name: ENTRY_NAME } }
 
+function entryWithTree(filename) {
+  return {
+    id: 'dsh-dcp',
+    options: { id: 'dsh-dcp', name: ENTRY_NAME },
+    parent: { tree: { filename } },
+  }
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const emitStatus = (ctx) => ctx.emit('internal/status', {}, 1)
 
 function makeTempHome(name) {
-  const dir = mkdtempSync(join(tmpdir(), `dcp-auto-${name}-`))
-  return dir
+  return mkdtempSync(join(tmpdir(), `dcp-auto-${name}-`))
 }
 
 function withEnv(t, value) {
@@ -62,9 +69,9 @@ function makeLogger() {
   }
 }
 
-function engineCtx(entries, logger) {
+function engineCtx(entries, logger, entry = dcpEntry) {
   return createMockCtx({
-    fiber: { state: 2, name: 'DcpEngine', entry: dcpEntry },
+    fiber: { state: 2, name: 'DcpEngine', entry },
     entries,
     logger,
   })
@@ -88,7 +95,7 @@ function disposeAll(ctx) {
   }
 }
 
-test('auto-migration: migratable setup block -> root registration, rewrite, info log, no compact-missing warning', async (t) => {
+test('auto-migration: migratable profile setup block -> root registration, rewrite, info log, no compact-missing warning', async (t) => {
   const home = makeTempHome('ok')
   const profileDir = join(home, 'profiles', 'main')
   mkdirSync(profileDir, { recursive: true })
@@ -97,17 +104,22 @@ test('auto-migration: migratable setup block -> root registration, rewrite, info
   writeFileSync(target, original)
   withEnv(t, home)
   const { infos, warns, logger } = makeLogger()
-  const ctx = engineCtx([officialEntry({ disabled: true }), commandEntry()], logger)
+  const ctx = engineCtx(
+    [officialEntry({ disabled: true }), commandEntry()],
+    logger,
+    entryWithTree(join(profileDir, 'cordis.yml')),
+  )
   const engine = new DcpEngine(ctx, {})
   t.after(() => { disposeAll(ctx); rmSync(home, { recursive: true, force: true }) })
 
   const isolation = symbolState(engine, 'dsh-dcp.isolation')
   assert.equal(isolation.isolated, false, 'registers on the root scope for this run')
   assert.equal(isolation.why, 'legacy-setup-mount')
+  assert.equal(isolation.migration.entries.length, 1)
+  assert.equal(isolation.migration.entries[0].source, 'profile')
   assert.equal(ctx.get('compaction')?.constructor?.name, 'DcpEngine', '/compact target is dsh-dcp this run')
 
   await sleep(25)
-  assert.equal(existsSync(target), true)
   const migrated = readFileSync(target, 'utf8')
   assert.ok(migrated.startsWith('# user header\n'))
   assert.ok(!migrated.includes('disabled: true'))
@@ -128,12 +140,23 @@ test('auto-migration: migratable setup block -> root registration, rewrite, info
 })
 
 test('auto-migration: hand-written block (no marker) and missing file stay isolated and warn', async (t) => {
-  for (const [name, text] of [['handwritten', HANDWRITTEN], ['missing', undefined]]) {
+  for (const [name, text] of [['handwritten', HANDWRITTEN], ['missing', undefined], ['other-profile-only', undefined]]) {
     const home = makeTempHome(name)
-    if (text !== undefined) writeFileSync(join(home, 'cordis.patch.yml'), text)
+    const profileDir = join(home, 'profiles', 'main')
+    mkdirSync(profileDir, { recursive: true })
+    if (name === 'handwritten') writeFileSync(join(profileDir, 'cordis.patch.yml'), String(text))
+    if (name === 'other-profile-only') {
+      const other = join(home, 'profiles', 'other')
+      mkdirSync(other, { recursive: true })
+      writeFileSync(join(other, 'cordis.patch.yml'), OLD_BLOCK)
+    }
     withEnv(t, home)
     const { infos, warns, logger } = makeLogger()
-    const ctx = engineCtx([officialEntry({ disabled: true }), commandEntry()], logger)
+    const ctx = engineCtx(
+      [officialEntry({ disabled: true }), commandEntry()],
+      logger,
+      entryWithTree(join(profileDir, 'cordis.yml')),
+    )
     const engine = new DcpEngine(ctx, {})
     t.after(() => { disposeAll(ctx); rmSync(home, { recursive: true, force: true }) })
 
@@ -149,9 +172,125 @@ test('auto-migration: hand-written block (no marker) and missing file stay isola
     assert.equal(warns.length, 1, `${name}: one warning`)
     assert.match(warns[0], /\/compact is unavailable/)
     assert.match(warns[0], /npx dsh-dcp-setup/)
-    if (text !== undefined) assert.equal(readFileSync(join(home, 'cordis.patch.yml'), 'utf8'), text)
-    assert.deepEqual(readdirSync(home).filter((f) => f.includes('.bak.')), [], `${name}: no backup`)
+    if (name === 'handwritten') assert.equal(readFileSync(join(profileDir, 'cordis.patch.yml'), 'utf8'), text)
+    if (name === 'other-profile-only') {
+      assert.equal(readFileSync(join(home, 'profiles', 'other', 'cordis.patch.yml'), 'utf8'), OLD_BLOCK, 'other profile untouched')
+      assert.deepEqual(readdirSync(join(home, 'profiles', 'other')).filter((f) => f.includes('.bak.')), [])
+    }
+    assert.deepEqual(readdirSync(profileDir).filter((f) => f.includes('.bak.')), [], `${name}: no backup`)
   }
+})
+
+test('auto-migration: current profile and home patches both migrate in one boot', async (t) => {
+  const home = makeTempHome('both')
+  const profileDir = join(home, 'profiles', 'main')
+  mkdirSync(profileDir, { recursive: true })
+  const profilePatch = join(profileDir, 'cordis.patch.yml')
+  const homePatch = join(home, 'cordis.patch.yml')
+  const profileOriginal = `# profile header\n${OLD_BLOCK}`
+  const homeOriginal = `# home header\n${OLD_BLOCK}`
+  writeFileSync(profilePatch, profileOriginal)
+  writeFileSync(homePatch, homeOriginal)
+  withEnv(t, home)
+  const { infos, warns, logger } = makeLogger()
+  const ctx = engineCtx(
+    [officialEntry({ disabled: true }), commandEntry()],
+    logger,
+    entryWithTree(join(profileDir, 'cordis.yml')),
+  )
+  const engine = new DcpEngine(ctx, {})
+  t.after(() => { disposeAll(ctx); rmSync(home, { recursive: true, force: true }) })
+
+  const isolation = symbolState(engine, 'dsh-dcp.isolation')
+  assert.equal(isolation.why, 'legacy-setup-mount')
+  assert.deepEqual(isolation.migration.entries.map((e) => [e.file, e.source]), [
+    [profilePatch, 'profile'],
+    [homePatch, 'home'],
+  ])
+
+  await sleep(25)
+  for (const [file, original, dir] of [[profilePatch, profileOriginal, profileDir], [homePatch, homeOriginal, home]]) {
+    const migrated = readFileSync(file, 'utf8')
+    assert.ok(!migrated.includes('disabled: true'), `${file} migrated`)
+    assert.ok(migrated.includes('  config:\n    auto: false\n'))
+    const backups = readdirSync(dir).filter((f) => f.startsWith('cordis.patch.yml.bak.'))
+    assert.equal(backups.length, 1, `${file} has its own backup`)
+    assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), original)
+  }
+  assert.equal(infos.length, 2, 'one info line per file')
+  assert.ok(infos.some((l) => l.includes(profilePatch)))
+  assert.ok(infos.some((l) => l.includes(homePatch)))
+
+  shrink(engine)
+  emitStatus(ctx)
+  await sleep(25)
+  assert.deepEqual(warns, [])
+})
+
+test('auto-migration: a malformed tree.filename falls back to the home patch only', async (t) => {
+  const home = makeTempHome('badshape')
+  const strayDir = join(home, 'not-a-profile')
+  mkdirSync(strayDir, { recursive: true })
+  const strayPatch = join(strayDir, 'cordis.patch.yml')
+  const homePatch = join(home, 'cordis.patch.yml')
+  writeFileSync(strayPatch, OLD_BLOCK)
+  writeFileSync(homePatch, OLD_BLOCK)
+  withEnv(t, home)
+  const { infos, logger } = makeLogger()
+
+  assert.equal(profileDirFromTreeFilename(join(strayDir, 'cordis.yml')), null)
+  assert.equal(profileDirFromTreeFilename(join(home, 'profiles', 'odd', 'other.yml')), null)
+
+  const ctx = engineCtx(
+    [officialEntry({ disabled: true }), commandEntry()],
+    logger,
+    entryWithTree(join(strayDir, 'cordis.yml')),
+  )
+  const engine = new DcpEngine(ctx, {})
+  t.after(() => { disposeAll(ctx); rmSync(home, { recursive: true, force: true }) })
+
+  const isolation = symbolState(engine, 'dsh-dcp.isolation')
+  assert.deepEqual(isolation.migration.entries.map((e) => [e.file, e.source]), [[homePatch, 'home']])
+  await sleep(25)
+  assert.equal(readFileSync(strayPatch, 'utf8'), OLD_BLOCK, 'unrecognized directory is not touched')
+  assert.ok(readFileSync(homePatch, 'utf8').includes('  config:\n    auto: false\n'))
+  assert.equal(infos.length, 1)
+  assert.ok(infos[0].includes(homePatch))
+})
+
+test('auto-migration: a failing first file does not stop the second file', async (t) => {
+  const home = makeTempHome('partial')
+  const profileDir = join(home, 'profiles', 'main')
+  mkdirSync(profileDir, { recursive: true })
+  const homePatch = join(home, 'cordis.patch.yml')
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), OLD_BLOCK)
+  writeFileSync(homePatch, OLD_BLOCK)
+  // Profile directory read-only: its backup fails; home patch must still migrate.
+  chmodSync(profileDir, 0o500)
+  withEnv(t, home)
+  const { infos, warns, logger } = makeLogger()
+  const ctx = engineCtx(
+    [officialEntry({ disabled: true }), commandEntry()],
+    logger,
+    entryWithTree(join(profileDir, 'cordis.yml')),
+  )
+  const engine = new DcpEngine(ctx, {})
+  t.after(() => {
+    disposeAll(ctx)
+    try { chmodSync(profileDir, 0o700) } catch { /* ignore */ }
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  await sleep(25)
+  const migration = symbolState(engine, 'dsh-dcp.isolation').migration
+  assert.equal(migration.entries[0].status, 'failed')
+  assert.equal(migration.entries[1].status, 'done')
+  assert.ok(readFileSync(homePatch, 'utf8').includes('  config:\n    auto: false\n'))
+  assert.equal(warns.length, 1)
+  assert.match(warns[0], /could not migrate the mount written by an older setup/)
+  assert.match(warns[0], /\/compact is unavailable/)
+  assert.equal(infos.length, 1)
+  assert.ok(infos[0].includes(homePatch))
 })
 
 test('auto-migration: root occupied by another engine stays isolated but still migrates the file', async (t) => {
@@ -182,79 +321,42 @@ test('auto-migration: root occupied by another engine stays isolated but still m
   assert.deepEqual(warns.filter((w) => w.includes('/compact is unavailable')), [])
 })
 
-test('auto-migration: a write failure warns with manual steps and the engine keeps working', async (t) => {
-  const home = makeTempHome('readonly')
-  const target = join(home, 'cordis.patch.yml')
-  const original = OLD_BLOCK
-  writeFileSync(target, original)
-  // Read-only directory: backup copy fails, migration must degrade to a warning.
-  chmodSync(home, 0o500)
-  withEnv(t, home)
-  const { infos, warns, logger } = makeLogger()
-  const ctx = engineCtx([officialEntry({ disabled: true }), commandEntry()], logger)
-  const engine = new DcpEngine(ctx, {})
-  t.after(() => {
-    disposeAll(ctx)
-    try { chmodSync(home, 0o700) } catch { /* ignore */ }
-    rmSync(home, { recursive: true, force: true })
-  })
-
-  const isolation = symbolState(engine, 'dsh-dcp.isolation')
-  assert.equal(isolation.isolated, false, 'still registered at root for this run')
-
-  await sleep(25)
-  assert.equal(readFileSync(target, 'utf8'), original, 'file untouched')
-  assert.equal(infos.length, 0)
-  assert.equal(warns.length, 1)
-  assert.match(warns[0], /could not migrate the mount written by an older setup/)
-  assert.match(warns[0], /\/compact is unavailable/)
-  assert.match(warns[0], /npx dsh-dcp-setup/)
-  assert.equal(symbolState(engine, 'dsh-dcp.isolation').migration.status, 'failed')
-  assert.ok(ctx.__commands.length >= 1, 'engine and commands still registered')
-
-  shrink(engine)
-  emitStatus(ctx)
-  await sleep(25)
-  assert.equal(warns.filter((w) => w.includes('/compact is unavailable')).length, 1, 'no duplicate compact-missing warning')
-})
-
-test('auto-migration: the fallback locator picks home over profiles, and ignores non-matching blocks', (t) => {
+test('auto-migration: the locator only considers the current profile patch and the home patch', (t) => {
   const home = makeTempHome('locator')
   t.after(() => rmSync(home, { recursive: true, force: true }))
-  const otherProfile = join(home, 'profiles', 'a')
-  const ourProfile = join(home, 'profiles', 'b')
+  const otherProfile = join(home, 'profiles', 'other')
+  const ourProfile = join(home, 'profiles', 'main')
   mkdirSync(otherProfile, { recursive: true })
   mkdirSync(ourProfile, { recursive: true })
-  writeFileSync(join(home, 'cordis.patch.yml'), HANDWRITTEN)
-  writeFileSync(join(otherProfile, 'cordis.patch.yml'), OLD_BLOCK.replace('id: dsh-dcp', 'id: some-other-id'))
-  writeFileSync(join(ourProfile, 'cordis.patch.yml'), OLD_BLOCK)
+  writeFileSync(join(otherProfile, 'cordis.patch.yml'), OLD_BLOCK)
+  writeFileSync(join(ourProfile, 'cordis.patch.yml'), HANDWRITTEN)
 
-  assert.deepEqual(candidatePatchFiles(home), [
-    join(home, 'cordis.patch.yml'),
-    join(home, 'profiles', 'a', 'cordis.patch.yml'),
-    join(home, 'profiles', 'b', 'cordis.patch.yml'),
+  assert.deepEqual(candidatePatchFiles({ home, profileDir: ourProfile }), [
+    { file: join(ourProfile, 'cordis.patch.yml'), source: 'profile' },
+    { file: join(home, 'cordis.patch.yml'), source: 'home' },
   ])
-  assert.equal(findSetupMountFile({ id: 'dsh-dcp', home }), join(ourProfile, 'cordis.patch.yml'))
-  assert.equal(findSetupMountFile({ id: 'not-ours', home }), null)
-  assert.equal(findSetupMountFile({ id: 'dsh-dcp', home: join(home, 'nope') }), null)
+  assert.deepEqual(candidatePatchFiles({ home }), [
+    { file: join(home, 'cordis.patch.yml'), source: 'home' },
+  ])
+  // Another profile's setup block is never considered.
+  assert.equal(findSetupMountFile({ id: 'dsh-dcp', home, profileDir: ourProfile }), null)
+  assert.deepEqual(planMigrationCandidates({ home, profileDir: ourProfile, name: '@aiwayds/dsh-dcp' }), [])
 
-  // Home patch wins when it also carries our setup block.
+  // Current profile wins over home when both have a setup block.
+  writeFileSync(join(ourProfile, 'cordis.patch.yml'), OLD_BLOCK)
   writeFileSync(join(home, 'cordis.patch.yml'), OLD_BLOCK)
-  assert.equal(findSetupMountFile({ id: 'dsh-dcp', home }), join(home, 'cordis.patch.yml'))
-
-  // resolvePatchFile prefers a valid loader-provided path, else falls back.
-  assert.deepEqual(resolvePatchFile({ id: 'dsh-dcp', loaderFile: join(ourProfile, 'cordis.patch.yml'), home }), {
+  assert.deepEqual(resolvePatchFile({ id: 'dsh-dcp', home, profileDir: ourProfile }), {
     file: join(ourProfile, 'cordis.patch.yml'),
-    source: 'loader',
+    source: 'profile',
   })
-  assert.deepEqual(resolvePatchFile({ id: 'dsh-dcp', loaderFile: join(otherProfile, 'cordis.patch.yml'), home }), {
+  assert.deepEqual(planMigrationCandidates({ home, profileDir: ourProfile, name: '@aiwayds/dsh-dcp' }).map((m) => m.source), ['profile', 'home'])
+
+  // Without a profileDir only the home patch is checked.
+  assert.deepEqual(resolvePatchFile({ id: 'dsh-dcp', home }), {
     file: join(home, 'cordis.patch.yml'),
-    source: 'fallback',
+    source: 'home',
   })
-  assert.deepEqual(resolvePatchFile({ id: 'dsh-dcp', loaderFile: null, home }), {
-    file: join(home, 'cordis.patch.yml'),
-    source: 'fallback',
-  })
+  assert.equal(findSetupMountFile({ id: 'not-ours', home, profileDir: ourProfile }), null)
 })
 
 test('setupMountIds and applyMigration: shared helpers used by the script and the engine', (t) => {
