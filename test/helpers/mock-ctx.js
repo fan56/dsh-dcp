@@ -23,6 +23,13 @@
  *    a per-scope symbol whose values are `{ name, ctx, value }` records; the
  *    root ctx exposes `ctx[Symbol.for('cordis.isolate')]` with each
  *    non-isolated service's root scope key.
+ *  - `createSiblingCtx(rootCtx, { id, name, state, fiberName })` builds another
+ *    plugin context on the same root/store with its own `fiber`
+ *    (`{ state, name, entry: { id, options: { id, name } } }`), so tests can
+ *    register a different engine's provider under a separate fiber;
+ *    `registerOtherEngine(rootCtx, { id, name, state, auto, isolated })`
+ *    wraps that with a scoped `compaction` provider value `{ config: { auto } }`
+ *    and returns state/config mutators.
  *
  * Differences from real cordis:
  *  - Plain objects with prototype inheritance, not a Context proxy; service
@@ -53,6 +60,10 @@ const kIsolate = Symbol.for('cordis.isolate')
 
 /** @type {WeakMap<object, Record<string, Scope>>} */
 const VIEW_SCOPES = new WeakMap()
+
+/** Root ctx -> shared store/listener state, for sibling plugin contexts. */
+/** @type {WeakMap<object, { providers: Map<string, unknown>, labelScopes: Map<unknown, Map<string, Scope>>, store: Record<PropertyKey, { name: string, ctx: any, value: unknown }>, rootIsolate: Record<string, symbol> }>} */
+const ROOT_SHARED = new WeakMap()
 
 const RESERVED_PROPERTIES = new Set([
   'on',
@@ -234,6 +245,7 @@ export function createMockCtx(options = {}) {
   const shared = { providers, labelScopes, store, rootIsolate }
 
   const root = {}
+  ROOT_SHARED.set(root, shared)
 
   const anyRoot = /** @type {any} */ (root)
   anyRoot[kRoot] = root
@@ -364,6 +376,85 @@ export function createMockCtx(options = {}) {
 // ---------------------------------------------------------------------------
 // Observation helpers (the mock state is also exposed as `__listeners`,
 // `__warnings`, `__commands`, `__effects`, `__skillProviders` on the ctx).
+
+/**
+ * Build a sibling plugin context sharing this root's store, isolate table,
+ * listeners and services, but with its own `fiber`. The fiber carries
+ * `state` and `entry = { id, options: { id, name } }` so provider scans see
+ * the plugin as an independent fiber; mutate `ctx.fiber.state` to simulate
+ * lifecycle transitions.
+ *
+ * @param {any} rootCtx - a context returned by `createMockCtx`
+ * @param {{
+ *   id?: string,
+ *   name?: string,
+ *   state?: number,
+ *   fiberName?: string,
+ * }} [options]
+ * @returns {any} a sibling ctx with its own fiber
+ */
+export function createSiblingCtx(rootCtx, options = {}) {
+  const root = rootCtx && typeof rootCtx === 'object' && rootCtx[kRoot] ? rootCtx[kRoot] : rootCtx
+  const shared = ROOT_SHARED.get(root)
+  if (!shared) throw new Error('createSiblingCtx requires a context built by createMockCtx')
+  const ctx = Object.create(root)
+  VIEW_SCOPES.set(ctx, Object.create(null))
+  const id = options.id ?? 'plugin'
+  const name = options.name ?? id
+  ctx.fiber = {
+    state: options.state ?? 2,
+    name: options.fiberName ?? id,
+    entry: { id, options: { id, name } },
+  }
+  attachViewMethods(ctx, shared)
+  return ctx
+}
+
+/**
+ * Register another compaction engine on `rootCtx`'s root/store under its own
+ * fiber. By default the provider lives in a fresh isolated `compaction` scope
+ * (so it coexists with an isolated dsh-dcp); pass `isolated: false` to claim
+ * the root scope. The provider value is `{ config: { auto } }` (with the
+ * `auto` key omitted when `auto` is undefined).
+ *
+ * @param {any} rootCtx
+ * @param {{
+ *   id?: string,
+ *   name?: string,
+ *   state?: number,
+ *   auto?: unknown,
+ *   isolated?: boolean,
+ *   fiberName?: string,
+ * }} [spec]
+ * @returns {{
+ *   ctx: any,
+ *   scopeCtx: any,
+ *   value: { config: Record<string, unknown> },
+ *   dispose: () => void,
+ *   setState: (state: number) => void,
+ *   setAuto: (auto: unknown) => void,
+ * }}
+ */
+export function registerOtherEngine(rootCtx, spec = {}) {
+  const ctx = createSiblingCtx(rootCtx, spec)
+  const scopeCtx = spec.isolated === false ? ctx : ctx.isolate('compaction')
+  const config = spec.auto === undefined ? {} : { auto: spec.auto }
+  const value = { config }
+  const dispose = scopeCtx.reflect.provide('compaction', value)
+  return {
+    ctx,
+    scopeCtx,
+    value,
+    dispose,
+    setState(state) {
+      ctx.fiber.state = state
+    },
+    setAuto(auto) {
+      if (auto === undefined) delete value.config.auto
+      else value.config.auto = auto
+    },
+  }
+}
 
 /**
  * Registered listener functions for one event, in registration order.
