@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowJs": false,
+    "checkJs": false,
+    "types": [],
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": false
+  },
+  "include": ["types/consumer.fixture.ts"]
+}

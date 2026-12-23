@@ -94,6 +94,20 @@ It works right after install (defaults are usable) — compaction happens automa
 | Model switch | appends one row suggesting `/dcp compact` first (`onModelSwitch`; also `auto` / `off`) |
 | Manual | `/dcp`, `/dcp compact`, `/compact` anytime |
 
+## Use the summarizer as a library
+
+The compaction core `summarizeDeterministically` is exported as a pure function from `@aiwayds/dsh-dcp/summarizer`: identical input always yields identical output, zero LLM calls, no activated dsh-dcp plugin, and no Cordis at runtime. The `dcp` argument may be omitted or partial (omitted fields take package defaults), and the third argument accepts a custom token estimator. See the [summarizer contract](docs/summarizer-contract.en.md) for inputs, return shape, budget boundary, and errors.
+
+```js
+import { summarizeDeterministically } from '@aiwayds/dsh-dcp/summarizer'
+
+const { summary } = summarizeDeterministically(
+  { messages },
+  { language: 'zh', maxSummaryTokens: 1024 },
+)
+const text = summary[0].text
+```
+
 ## More details
 
 - **Full config table, `/dcp` command reference, trigger mechanics, uninstall and known boundaries** — [English](docs/configuration.en.md) · [简体中文](docs/configuration.md)
