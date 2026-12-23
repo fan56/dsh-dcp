@@ -31,6 +31,7 @@ function provider(overrides = {}) {
     state: 2,
     isActive: true,
     isTransitioning: false,
+    isDcp: false,
     sameScopeAsRoot: false,
     impl: null,
     classify: 'other',
@@ -40,7 +41,7 @@ function provider(overrides = {}) {
 
 /** Build one synthetic Scan. */
 function scan(partial = {}) {
-  return { mine: [], official: [], others: [], rootActive: null, rootHeld: null, error: null, ...partial }
+  return { mine: [], official: [], siblings: [], others: [], rootActive: null, rootHeld: null, error: null, ...partial }
 }
 
 /** An impl whose readable config carries `auto` (or no auto key when omitted). */
@@ -163,6 +164,7 @@ test('scanCompactionProviders partitions mine/official/others and surfaces rootA
   assert.equal(result.official[0].entryId, 'compaction-basic')
   assert.equal(result.others.length, 1)
   assert.equal(result.others[0].entryId, 'third')
+  assert.deepEqual(result.siblings, [])
   assert.equal(result.rootActive, result.official[0])
   assert.equal(result.rootHeld, result.official[0])
 })
@@ -188,6 +190,52 @@ test('scanCompactionProviders matches our own instance by value when the fiber d
   assert.equal(result.official.length, 0)
   assert.equal(result.rootActive, null)
   assert.equal(result.rootHeld, null)
+})
+
+test('scanCompactionProviders separates other dsh-dcp instances into siblings', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  const rootScope = Symbol('root')
+  const mineScope = Symbol('mine')
+  const siblingScope = Symbol('sibling')
+  const otherScope = Symbol('other')
+  const root = { [kIsolate]: { compaction: rootScope }, reflect: { store: Object.create(null) } }
+  root[kRoot] = root
+
+  class DcpEngine {
+    static isDcpEngine = true
+    constructor(ctx, config) { this.ctx = ctx; this.config = config }
+  }
+  class OtherEngine {
+    constructor(config) { this.config = config }
+  }
+  const config = { auto: true }
+  const selfInstance = new DcpEngine({}, config)
+  const siblingInstance = new DcpEngine({}, config)
+  const otherInstance = new OtherEngine(config)
+  const ownFiber = { name: 'DcpEngine', state: 2, entry: { id: 'dsh-dcp', options: { id: 'dsh-dcp', name: '/x/dsh-dcp' } } }
+  const siblingFiber = { name: 'DcpEngine', state: 2, entry: { id: 'dsh-dcp-2', options: { id: 'dsh-dcp-2', name: '/x/dsh-dcp' } } }
+  root.reflect.store[mineScope] = { name: 'compaction', ctx: { fiber: ownFiber }, value: selfInstance }
+  root.reflect.store[siblingScope] = { name: 'compaction', ctx: { fiber: siblingFiber }, value: siblingInstance }
+
+  const result = scanCompactionProviders(root, ownFiber, selfInstance)
+  assert.equal(result.error, null)
+  assert.equal(result.mine.length, 1)
+  assert.equal(result.mine[0].key, mineScope)
+  assert.equal(result.mine[0].isDcp, true)
+  assert.equal(result.siblings.length, 1)
+  assert.equal(result.siblings[0].key, siblingScope)
+  assert.equal(result.siblings[0].isDcp, true)
+  assert.equal(result.others.length, 0)
+  assert.deepEqual(decidePause(result), { paused: false, reason: null, byEntryId: null })
+
+  const otherFiber = { name: 'ThirdEngine', state: 2, entry: { id: 'third', options: { id: 'third', name: 'third-compactor' } } }
+  root.reflect.store[otherScope] = { name: 'compaction', ctx: { fiber: otherFiber }, value: otherInstance }
+  const withOther = scanCompactionProviders(root, ownFiber, selfInstance)
+  assert.equal(withOther.siblings.length, 1)
+  assert.equal(withOther.others.length, 1)
+  assert.equal(withOther.others[0].entryId, 'third')
+  assert.equal(withOther.others[0].isDcp, false)
 })
 
 test('scan/list tolerate a malformed provider entry and report an unavailable store as error', () => {
@@ -217,10 +265,25 @@ test('scan/list tolerate a malformed provider entry and report an unavailable st
   assert.deepEqual(failedScan.mine, [])
   assert.deepEqual(failedScan.official, [])
   assert.deepEqual(failedScan.others, [])
+  assert.deepEqual(failedScan.siblings, [])
   assert.equal(failedScan.rootActive, null)
 })
 
 // ---- decidePause ----
+
+test('decidePause does not pause for another dsh-dcp instance or an official engine', () => {
+  const sibling = provider({ entryId: 'dsh-dcp-2', isDcp: true, impl: implConfig({ auto: true }) })
+  const scanSibling = scan({ siblings: [sibling] })
+  assert.deepEqual(decidePause(scanSibling), { paused: false, reason: null, byEntryId: null })
+
+  const officialAutoOn = provider({
+    entryId: 'preset-official',
+    classify: 'official',
+    impl: implConfig({ auto: true }),
+  })
+  const scanOfficial = scan({ official: [officialAutoOn] })
+  assert.deepEqual(decidePause(scanOfficial), { paused: false, reason: null, byEntryId: null })
+})
 
 test('decidePause does not pause without another active engine', () => {
   assert.deepEqual(decidePause(scan()), { paused: false, reason: null, byEntryId: null })
@@ -361,7 +424,7 @@ test('decideIsolation keeps root behavior only for an unoccupied replacement mou
   })
 })
 
-test('decideIsolation treats a loading or unloading root provider as occupied', () => {
+test('decideIsolation treats pending, loading, failed and unloading root providers as occupied', () => {
   const kRoot = Symbol.for('cordis.root')
   const kIsolate = Symbol.for('cordis.isolate')
   const rootScope = Symbol('root')
@@ -377,7 +440,7 @@ test('decideIsolation treats a loading or unloading root provider as occupied', 
     return scanCompactionProviders(root, undefined)
   }
 
-  for (const state of [0, 1, 5]) {
+  for (const state of [0, 1, 3, 5]) {
     assert.deepEqual(
       decideIsolation({ scan: scanAt(state), replacement: true }),
       { isolate: true, why: 'root-occupied' },
@@ -385,16 +448,14 @@ test('decideIsolation treats a loading or unloading root provider as occupied', 
     )
   }
 
-  for (const state of [3, 4]) {
-    assert.deepEqual(
-      decideIsolation({ scan: scanAt(state), replacement: true }),
-      { isolate: false, why: 'replacement-mount' },
-      `state ${state}`,
-    )
-  }
+  assert.deepEqual(
+    decideIsolation({ scan: scanAt(4), replacement: true }),
+    { isolate: false, why: 'replacement-mount' },
+    'state 4 (disposed)',
+  )
 })
 
-test('scanCompactionProviders sets rootHeld for occupying states and ignores failed/disposed', () => {
+test('scanCompactionProviders sets rootHeld for every non-disposed state', () => {
   const kRoot = Symbol.for('cordis.root')
   const kIsolate = Symbol.for('cordis.isolate')
   const rootScope = Symbol('root')
@@ -402,7 +463,7 @@ test('scanCompactionProviders sets rootHeld for occupying states and ignores fai
   root[kRoot] = root
 
   /** @type {Record<number, string | null>} */
-  const expected = { 0: 'pending', 1: 'loading', 2: 'active', 3: null, 4: null, 5: 'unloading' }
+  const expected = { 0: 'pending', 1: 'loading', 2: 'active', 3: 'failed', 4: null, 5: 'unloading' }
   for (const [stateKey, name] of Object.entries(expected)) {
     const state = Number(stateKey)
     const fiber = {
@@ -451,24 +512,62 @@ test('officialAutoState reports absent/on/off/unknown and loading', () => {
 
   const mixed = scan({ official: [loadingOfficial, activeOff] })
   assert.deepEqual(officialAutoState(mixed), { state: 'off', loading: true })
+
+  const activeUnsetAgain = provider({ classify: 'official', impl: implConfig({}) })
+  assert.deepEqual(officialAutoState(scan({ official: [activeOff, activeUnsetAgain] })), {
+    state: 'on',
+    loading: false,
+  })
+  assert.deepEqual(officialAutoState(scan({ official: [activeOff, provider({ classify: 'official', impl: implConfig({ auto: false }) })] })), {
+    state: 'off',
+    loading: false,
+  })
+  assert.deepEqual(officialAutoState(scan({ official: [activeOff, provider({ classify: 'official', impl: null })] })), {
+    state: 'unknown',
+    loading: false,
+  })
+  assert.deepEqual(officialAutoState(scan({ official: [activeOn, provider({ classify: 'official', impl: null })] })), {
+    state: 'on',
+    loading: false,
+  })
 })
 
 // ---- decideCompactMissing ----
 
-test('decideCompactMissing warns on a replacement mount', () => {
+test('decideCompactMissing ignores the replacement flag and judges by facts alone', () => {
   assert.deepEqual(decideCompactMissing({
     replacement: true,
     official: 'active',
     rootActive: true,
     commandCompact: 'enabled',
-  }), { warn: true, defer: false, why: 'replacement-mount' })
+  }), { warn: false, defer: false, why: 'official-active' })
 
   assert.deepEqual(decideCompactMissing({
     replacement: true,
     official: 'loading',
     rootActive: false,
     commandCompact: 'enabled',
-  }), { warn: true, defer: true, why: 'replacement-mount' })
+  }), { warn: false, defer: true, why: 'loading' })
+
+  assert.deepEqual(decideCompactMissing({
+    replacement: true,
+    official: 'disabled',
+    rootActive: false,
+    commandCompact: 'enabled',
+  }), { warn: true, defer: false, why: 'official-disabled' })
+})
+
+test('decideCompactMissing warns when the official engine is unusable and /compact is enabled', () => {
+  for (const replacement of [false, true]) {
+    for (const official of /** @type {Array<'disabled' | 'absent' | 'error'>} */ (['disabled', 'absent', 'error'])) {
+      assert.deepEqual(decideCompactMissing({
+        replacement,
+        official,
+        rootActive: false,
+        commandCompact: 'enabled',
+      }), { warn: true, defer: false, why: `official-${official}` }, `${official} replacement=${replacement}`)
+    }
+  }
 })
 
 test('decideCompactMissing warns when the official engine is unusable and /compact is enabled', () => {
@@ -644,7 +743,7 @@ function commandCompactLoaderEntry(overrides = {}) {
   })
 }
 
-test('listLoaderEntries reads the root loader and reports failures without throwing', () => {
+test('listLoaderEntries accepts arrays and iterables from the root loader', () => {
   const kRoot = Symbol.for('cordis.root')
   const root = { loader: { entries: () => ['a', 'b'] } }
   root[kRoot] = root
@@ -652,13 +751,39 @@ test('listLoaderEntries reads the root loader and reports failures without throw
   assert.deepEqual(listLoaderEntries(root), { entries: ['a', 'b'], error: null })
   assert.deepEqual(listLoaderEntries(child), { entries: ['a', 'b'], error: null })
 
+  const generator = listLoaderEntries({
+    loader: {
+      * entries() {
+        yield 'a'
+        yield 'b'
+      },
+    },
+  })
+  assert.deepEqual(generator, { entries: ['a', 'b'], error: null })
+
+  const set = listLoaderEntries({ loader: { entries: () => new Set(['a', 'b']) } })
+  assert.deepEqual(set, { entries: ['a', 'b'], error: null })
+
+  const lazyThrowing = listLoaderEntries({
+    loader: {
+      * entries() {
+        yield 'a'
+        throw new Error('midway boom')
+      },
+    },
+  })
+  assert.deepEqual(lazyThrowing.entries, null)
+  assert.match(String(lazyThrowing.error), /midway boom/)
+})
+
+test('listLoaderEntries reports loader failures without throwing', () => {
   const noLoader = listLoaderEntries({})
   assert.deepEqual(noLoader.entries, null)
   assert.match(String(noLoader.error), /loader/)
 
-  const nonArray = listLoaderEntries({ loader: { entries: () => ({}) } })
-  assert.deepEqual(nonArray.entries, null)
-  assert.ok(nonArray.error)
+  const nonIterable = listLoaderEntries({ loader: { entries: () => ({}) } })
+  assert.deepEqual(nonIterable.entries, null)
+  assert.ok(nonIterable.error)
 
   const throwing = listLoaderEntries({ loader: { entries: () => { throw new Error('loader boom') } } })
   assert.deepEqual(throwing.entries, null)
@@ -736,7 +861,7 @@ test('buildCoexistFacts reports a disabled, absent or failed official entry from
   const parentDisabled = buildCoexistFacts({
     scan: scan(),
     entries: {
-      entries: [officialLoaderEntry({ parent: { disabled: true } }), commandCompactLoaderEntry()],
+      entries: [officialLoaderEntry({ disabled: undefined, parent: { disabled: true } }), commandCompactLoaderEntry()],
       error: null,
     },
   })
@@ -775,6 +900,56 @@ test('buildCoexistFacts reports a disabled, absent or failed official entry from
     entries: { entries: [officialLoaderEntry({ ctx: { fiber: { state: 1 } } }), commandCompactLoaderEntry()], error: null },
   })
   assert.equal(enabledNotYetActive.official, 'loading')
+})
+
+test('buildCoexistFacts prefers entry.fiber.state over entry.ctx.fiber.state and honors disabled getter', () => {
+  const realShape = buildCoexistFacts({
+    scan: scan(),
+    entries: {
+      entries: [
+        officialLoaderEntry({ fiber: { state: 3 }, ctx: { fiber: { state: 2 } } }),
+        commandCompactLoaderEntry(),
+      ],
+      error: null,
+    },
+  })
+  assert.equal(realShape.official, 'error')
+
+  const failedWithOpenCtx = buildCoexistFacts({
+    scan: scan(),
+    entries: {
+      entries: [
+        officialLoaderEntry({ fiber: { state: 2 }, ctx: { fiber: { state: 3 } } }),
+        commandCompactLoaderEntry(),
+      ],
+      error: null,
+    },
+  })
+  assert.equal(failedWithOpenCtx.official, 'loading')
+
+  const getterDisabled = buildCoexistFacts({
+    scan: scan(),
+    entries: {
+      entries: [
+        officialLoaderEntry({ disabled: true, options: { id: OFFICIAL_ENTRY_ID, name: OFFICIAL_PACKAGE, disabled: false } }),
+        commandCompactLoaderEntry(),
+      ],
+      error: null,
+    },
+  })
+  assert.equal(getterDisabled.official, 'disabled')
+
+  const getterEnabled = buildCoexistFacts({
+    scan: scan(),
+    entries: {
+      entries: [
+        officialLoaderEntry({ disabled: false, options: { id: OFFICIAL_ENTRY_ID, name: OFFICIAL_PACKAGE, disabled: true } }),
+        commandCompactLoaderEntry(),
+      ],
+      error: null,
+    },
+  })
+  assert.equal(getterEnabled.official, 'loading')
 })
 
 test('buildCoexistFacts prefers the provider store over loader entries', () => {
@@ -875,7 +1050,7 @@ test('buildCoexistFacts reports command-compact absent, disabled or enabled', ()
   const disabled = buildCoexistFacts({
     scan: scan(),
     entries: {
-      entries: [officialLoaderEntry(), commandCompactLoaderEntry({ options: { id: 'command-compact', name: COMMAND_COMPACT_PACKAGE, disabled: true } })],
+      entries: [officialLoaderEntry(), commandCompactLoaderEntry({ disabled: undefined, options: { id: 'command-compact', name: COMMAND_COMPACT_PACKAGE, disabled: true } })],
       error: null,
     },
   })
