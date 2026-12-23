@@ -164,7 +164,7 @@ ctx.inject(['dshDcp'], (ctx) => {
 })
 ```
 
-- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；`setMode` 先改内存再写配置，返回 `persisted` / `reason` / `revision`；同一引擎上的调用串行化（后调用生效）、不重挂载引擎；`setMode` 只接受小写 `'auto'` / `'manual'`，`options` 不合法抛 `invalid-options`，保存途中卸载抛 `not-loaded`（不要吞错）。
+- 服务形状：`{ version, getMode(), setMode(mode, { expectedRevision?, persist? }) }`；`setMode` 先改内存再写配置，返回 `persisted` / `reason` / `revision`；同一引擎上的调用串行化（后调用生效）、不重挂载引擎；`setMode` 只接受小写 `'auto'` / `'manual'`，`options` 不合法抛 `invalid-options`；保存途中引擎被卸载时，写入成功照常返回结果（含 `revision`）且不发事件，写入失败按原有失败规则处理（不回滚），只有调用开始时引擎已卸载（含排队中尚未开始执行的调用）才抛 `not-loaded`（不要吞错）。
 - 事件 `dsh-dcp/mode`（`(mode, previous, { persisted, reason? })`，`reason` 只在未持久化时出现）；错误码 `invalid-mode` / `invalid-options` / `conflict` / `not-writable` / `not-loaded`；常量与类型从 `@aiwayds/dsh-dcp/mode` 导入。
 - 已知限制：条目只挂在 home patch 或命令行 overlay 时，宿主拒绝程序化写配置，`setMode` 返回 `persisted: false, reason: 'not-writable'`；要持久化请用 bundle 安装或 `npx dsh-dcp-setup --profile <名字>`。
 - 完整契约、选项、错误码、示例与限制说明：[mode-interface.md](mode-interface.md)。
