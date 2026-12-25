@@ -1833,7 +1833,7 @@ test('mode segmented field toggles the draft, shows labels, and saves without re
   assert.equal(segButton(tree, 'mode', 'manual').props['aria-pressed'], 'true')
 })
 
-test('status tab renders the coexist runtime line for every auto state and hides it when absent', async () => {
+test('status tab renders the structured coexist card for every state including official /compact and hides it when absent', async () => {
   const base = {
     isolated: true,
     replacementMount: false,
@@ -1845,29 +1845,50 @@ test('status tab renders the coexist runtime line for every auto state and hides
     {
       label: 'on',
       coexist: { ...base, auto: 'on', pauseReason: null },
+      zhBadge: '自动压缩：开',
+      enBadge: 'Auto: On',
       zh: '自动压缩：开',
       en: 'auto: on',
+      hasJump: false,
     },
     {
       label: 'paused other-engine',
       coexist: { ...base, auto: 'paused', pauseReason: 'other-engine' },
+      zhBadge: '自动压缩：暂停',
+      enBadge: 'Auto: Paused',
       zh: '自动压缩：暂停（另一个压缩引擎在运行）',
       en: 'auto: paused (another compaction engine is active)',
+      hasJump: false,
     },
     {
       label: 'paused other-engine-unreadable',
       coexist: { ...base, auto: 'paused', pauseReason: 'other-engine-unreadable' },
+      zhBadge: '自动压缩：暂停',
+      enBadge: 'Auto: Paused',
       zh: '自动压缩：暂停（读不到其他压缩引擎的状态）',
       en: 'auto: paused (other compaction providers are unreadable)',
+      hasJump: false,
     },
     {
-      label: 'off',
+      label: 'off manual',
       coexist: { ...base, auto: 'off', pauseReason: 'manual' },
-      zh: '自动压缩：关',
-      en: 'auto: off',
+      zhBadge: '自动压缩：关',
+      enBadge: 'Auto: Off',
+      zh: '自动压缩：关（手动模式，仅响应 /dcp compact）',
+      en: 'auto: off (manual mode; /dcp compact only)',
+      hasJump: true,
+    },
+    {
+      label: 'off auto-off',
+      coexist: { ...base, auto: 'off', pauseReason: 'auto-off' },
+      zhBadge: '自动压缩：关',
+      enBadge: 'Auto: Off',
+      zh: '自动压缩：关（配置 auto 已关闭）',
+      en: 'auto: off (auto config is disabled)',
+      hasJump: false,
     },
   ]
-  for (const { label, coexist, zh, en } of cases) {
+  for (const { label, coexist, zhBadge, enBadge, zh, en, hasJump } of cases) {
     for (const locale of ['zh', 'en']) {
       const { connection, calls } = rpcController()
       const { render } = mountPage({ connection, locale })
@@ -1882,18 +1903,31 @@ test('status tab renders the coexist runtime line for every auto state and hides
       })
       await calls[0].d.promise
       const tree = render()
-      const row = findOne(tree, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-coexist-status'))
-      assert.ok(row, `${label}/${locale}: coexist line renders`)
-      assert.equal(row.props['data-coexist-auto'], coexist.auto)
+      const card = findOne(tree, (n) => n.props && Object.prototype.hasOwnProperty.call(n.props, 'data-coexist-card'))
+      assert.ok(card, `${label}/${locale}: coexist card renders`)
+      assert.equal(card.props['data-section'], undefined, `${label}/${locale}: coexist card must not carry data-section`)
+      assert.equal(card.props['data-coexist-auto'], coexist.auto)
+      const badge = findOne(card, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-state-badge'))
+      assert.equal(textOf(badge), locale === 'zh' ? zhBadge : enBadge)
+      const row = findOne(card, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-coexist-status'))
       assert.equal(textOf(row), locale === 'zh' ? zh : en)
-      assert.ok(!textOf(row).includes('/compact'), `${label}/${locale}: official /compact needs no owner note`)
+      const compactNode = findOne(card, (n) => n.props && n.props['data-coexist-compact'] === 'official')
+      assert.ok(compactNode, `${label}/${locale}: official /compact must be explicitly shown`)
+      assert.equal(textOf(compactNode), locale === 'zh' ? '官方引擎（compaction-basic）' : 'Official engine (compaction-basic)')
+      const officialAutoNode = findOne(card, (n) => n.props && n.props['data-coexist-official-auto'] === 'on')
+      assert.equal(textOf(officialAutoNode), locale === 'zh' ? '开启' : 'Enabled')
+      const mountNode = findOne(card, (n) => n.props && n.props['data-coexist-mount'] === 'isolated')
+      assert.equal(textOf(mountNode), locale === 'zh' ? '隔离挂载（与官方引擎共存）' : 'Isolated (coexists with official engine)')
+      const jump = findOne(card, (n) => n.props && n.props['data-testid'] === 'dcp-coexist-go-strategy')
+      assert.equal(Boolean(jump), hasJump, `${label}/${locale}: jump button visibility`)
     }
   }
 
   for (const [compactEngine, zh, en] of [
-    ['mine', '/compact：dsh-dcp', '/compact: dsh-dcp'],
-    ['other', '/compact：其他压缩引擎', '/compact: another compaction engine'],
-    ['none', '/compact：不可用（根作用域没有压缩引擎）', '/compact: unavailable (no compaction engine at the root scope)'],
+    ['official', '官方引擎（compaction-basic）', 'Official engine (compaction-basic)'],
+    ['mine', 'dsh-dcp', 'dsh-dcp'],
+    ['other', '其他压缩引擎', 'Another compaction engine'],
+    ['none', '不可用（根作用域没有压缩引擎）', 'Unavailable (no compaction engine at the root scope)'],
   ]) {
     for (const locale of ['zh', 'en']) {
       const { connection, calls } = rpcController()
@@ -1909,10 +1943,32 @@ test('status tab renders the coexist runtime line for every auto state and hides
       })
       await calls[0].d.promise
       const tree = render()
-      const row = findOne(tree, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-coexist-status'))
-      assert.equal(row.props['data-compact-engine'], compactEngine)
-      assert.ok(textOf(row).includes(`${locale === 'zh' ? '自动压缩：开' : 'auto: on'} · ${locale === 'zh' ? zh : en}`))
+      const compactNode = findOne(tree, (n) => n.props && n.props['data-coexist-compact'] === compactEngine)
+      assert.ok(compactNode, `${compactEngine}/${locale}: compact handler row renders`)
+      assert.equal(textOf(compactNode), locale === 'zh' ? zh : en)
     }
+  }
+
+  // Missing officialAuto/mount rows are omitted; legacy isolated/replacementMount fallback works.
+  {
+    const { connection, calls } = rpcController()
+    const { render } = mountPage({ connection, locale: 'zh' })
+    render()
+    calls[0].d.resolve({
+      ok: true,
+      value: {
+        stats: { compactions: 1, shadowedTokens: 2, prunedTools: 0, prunedTokens: 0, lastAt: null },
+        perSession: [],
+        coexist: { auto: 'on', pauseReason: null, compactEngine: 'mine', replacementMount: true },
+      },
+    })
+    await calls[0].d.promise
+    const tree = render()
+    const card = findOne(tree, (n) => n.props && Object.prototype.hasOwnProperty.call(n.props, 'data-coexist-card'))
+    assert.ok(card)
+    assert.equal(findOne(card, (n) => n.props && n.props['data-coexist-official-auto']), undefined)
+    const mountNode = findOne(card, (n) => n.props && n.props['data-coexist-mount'] === 'replacement')
+    assert.equal(textOf(mountNode), '替换挂载（接管官方槽位）')
   }
 
   {
@@ -1929,7 +1985,94 @@ test('status tab renders the coexist runtime line for every auto state and hides
     await calls[0].d.promise
     const tree = render()
     assert.ok(findOne(tree, (n) => n.props && n.props['data-stats-state'] === 'ready'))
-    assert.equal(findOne(tree, (n) => n.props && typeof n.props.className === 'string' && n.props.className.includes('dsh-dcp-coexist-status')), undefined)
+    assert.equal(findOne(tree, (n) => n.props && Object.prototype.hasOwnProperty.call(n.props, 'data-coexist-card')), undefined)
+  }
+})
+
+test('coexist card quick-jump switches to strategy tab and focuses the active mode button', async () => {
+  const { connection, calls } = rpcController()
+  const { render, rt } = mountPage({
+    connection,
+    state: { status: 'ready', value: { mode: 'manual', language: 'zh' }, revision: 1, writable: true },
+  })
+  render()
+  calls[0].d.resolve({
+    ok: true,
+    value: {
+      stats: { compactions: 2, shadowedTokens: 100, prunedTools: 0, prunedTokens: 0, lastAt: null },
+      perSession: [],
+      coexist: {
+        isolated: true,
+        replacementMount: false,
+        auto: 'off',
+        pauseReason: 'manual',
+        officialAuto: 'off',
+        compactEngine: 'official',
+        mount: 'isolated',
+      },
+    },
+  })
+  await calls[0].d.promise
+  let tree = render()
+  const jumpBtn = findOne(tree, (n) => n.props && n.props['data-testid'] === 'dcp-coexist-go-strategy')
+  assert.ok(jumpBtn)
+  jumpBtn.props.onClick()
+  tree = render()
+  const strategyTab = findOne(tree, (n) => n.props && n.props.role === 'tab' && n.props.id === 'dsh-dcp-tab-strategy')
+  assert.equal(strategyTab.props['aria-selected'], 'true')
+  const manualModeBtn = segButton(tree, 'mode', 'manual')
+  assert.equal(rt.focused(), manualModeBtn, 'focus should land on the active mode button after jumping')
+})
+
+test('manual mode renders a warning notice and mutes automatic trigger rows without disabling them', () => {
+  const { render } = mountPage({
+    connection: null,
+    state: { status: 'ready', value: { mode: 'auto', onModelSwitch: 'notice', language: 'zh' }, revision: 1, writable: true },
+  })
+  let tree = render()
+  assert.equal(findOne(tree, (n) => n.props && Object.prototype.hasOwnProperty.call(n.props, 'data-mode-manual-notice')), undefined)
+  const rowOf = (key) => findOne(tree, (n) => n.props && n.props['data-field-row'] === key)
+  const isMuted = (key) => String(rowOf(key).props.className || '').includes('is-muted')
+  const mutedKeys = ['thresholdRatio', 'headroomTokens', 'roundInterval', 'onModelSwitch', 'modelSwitchMinTokens']
+  const retainedKeys = ['mode', 'retainRatio', 'retainTokens']
+  for (const key of [...mutedKeys, ...retainedKeys]) assert.equal(isMuted(key), false, `auto: ${key}`)
+
+  segButton(tree, 'mode', 'manual').props.onClick()
+  tree = render()
+  const notice = findOne(tree, (n) => n.props && Object.prototype.hasOwnProperty.call(n.props, 'data-mode-manual-notice'))
+  assert.ok(notice, 'manual notice renders')
+  assert.equal(notice.props.role, 'status')
+  assert.ok(textOf(notice).includes('当前为手动模式（manual）'))
+  for (const key of mutedKeys) assert.equal(isMuted(key), true, `manual muted: ${key}`)
+  for (const key of retainedKeys) assert.equal(isMuted(key), false, `manual unmuted: ${key}`)
+  const thresholdInput = findOne(tree, (n) => n.props && n.props['data-field'] === 'thresholdRatio')
+  assert.equal(thresholdInput.props.disabled, false, 'automatic trigger inputs stay editable in manual mode')
+
+  segButton(tree, 'mode', 'auto').props.onClick()
+  tree = render()
+  assert.equal(findOne(tree, (n) => n.props && Object.prototype.hasOwnProperty.call(n.props, 'data-mode-manual-notice')), undefined)
+  for (const key of mutedKeys) assert.equal(isMuted(key), false, `auto restored: ${key}`)
+})
+
+test('CSS keeps descendant resets inside :where() and defines light/dark ok-bg and warn tokens', () => {
+  const match = clientSource.match(/const CSS = `([\s\S]*?)`/)
+  assert.ok(match, 'CSS template literal exists')
+  const css = match[1]
+  for (const token of ['--dcp-ok-bg: #E2F1E9;', '--dcp-warn: #7E4A0D;', '--dcp-warn-bg: #FBF0DC;', '--dcp-ok-bg: #14261C;', '--dcp-warn: #E3AD63;', '--dcp-warn-bg: #2A2115;']) {
+    assert.ok(css.includes(token), `missing token ${token}`)
+  }
+  const blockRe = /([^{}]+)\{([^{}]*)\}/g
+  let block
+  while ((block = blockRe.exec(css)) !== null) {
+    const selectorList = block[1].trim()
+    const body = block[2]
+    if (!/\b(color|font|font-size|font-weight|font-family|font-style)\s*:/.test(body)) continue
+    for (const sel of selectorList.split(',')) {
+      const trimmed = sel.trim()
+      if (!trimmed || trimmed.includes(':where(')) continue
+      const bad = /^\.(?:dsh-dcp-panel|dsh-dcp-cfg)\s+(?:button|input|select|textarea)\b/.test(trimmed)
+      assert.ok(!bad, `unscoped descendant element reset must use :where(): ${trimmed}`)
+    }
   }
 })
 

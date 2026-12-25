@@ -158,10 +158,33 @@ window.__ModuleLoader__.load({
         modeHint: 'manual 关闭全部自动触发，只保留手动 /dcp compact；/compact 不受影响。',
         modeAuto: '自动 (auto)',
         modeManual: '手动 (manual)',
+        modeManualNotice: '当前为手动模式（manual）：压力触发、轮数触发与模型切换自动触发已暂停，仅响应手动 /dcp compact；下方保留尾巴参数仍对手动压缩生效。',
+        coexistTitle: '运行与共存状态',
+        coexistAutoLabel: '自动压缩',
+        coexistAutoBadgeOn: '自动压缩：开',
+        coexistAutoBadgePaused: '自动压缩：暂停',
+        coexistAutoBadgeOff: '自动压缩：关',
         coexistAutoOn: '自动压缩：开',
         coexistAutoPausedEngine: '自动压缩：暂停（另一个压缩引擎在运行）',
         coexistAutoPausedUnreadable: '自动压缩：暂停（读不到其他压缩引擎的状态）',
         coexistAutoOff: '自动压缩：关',
+        coexistAutoOffManual: '自动压缩：关（手动模式，仅响应 /dcp compact）',
+        coexistAutoOffConfig: '自动压缩：关（配置 auto 已关闭）',
+        coexistGoStrategy: '前往触发策略',
+        coexistCompactLabel: '/compact 归属',
+        coexistCompactOfficial: '官方引擎（compaction-basic）',
+        coexistCompactOwnerMine: 'dsh-dcp',
+        coexistCompactOwnerOther: '其他压缩引擎',
+        coexistCompactOwnerNone: '不可用（根作用域没有压缩引擎）',
+        coexistUnknown: '未知',
+        coexistOfficialAutoLabel: '官方引擎自动压缩',
+        coexistOfficialAutoOn: '开启',
+        coexistOfficialAutoOff: '关闭',
+        coexistOfficialAutoAbsent: '未加载',
+        coexistMountLabel: '挂载方式',
+        coexistMountIsolated: '隔离挂载（与官方引擎共存）',
+        coexistMountReplacement: '替换挂载（接管官方槽位）',
+        coexistMountRoot: '根作用域挂载',
         coexistCompactMine: '/compact：dsh-dcp',
         coexistCompactOther: '/compact：其他压缩引擎',
         coexistCompactNone: '/compact：不可用（根作用域没有压缩引擎）',
@@ -286,10 +309,33 @@ window.__ModuleLoader__.load({
         modeHint: 'manual turns off every automatic trigger and keeps manual /dcp compact; /compact is unaffected.',
         modeAuto: 'Auto (auto)',
         modeManual: 'Manual (manual)',
+        modeManualNotice: 'Manual mode is active: pressure, round-interval, and model-switch automatic triggers are paused (only manual /dcp compact runs). Retained-tail settings below still apply to manual compaction.',
+        coexistTitle: 'Runtime & Coexistence',
+        coexistAutoLabel: 'Auto compaction',
+        coexistAutoBadgeOn: 'Auto: On',
+        coexistAutoBadgePaused: 'Auto: Paused',
+        coexistAutoBadgeOff: 'Auto: Off',
         coexistAutoOn: 'auto: on',
         coexistAutoPausedEngine: 'auto: paused (another compaction engine is active)',
         coexistAutoPausedUnreadable: 'auto: paused (other compaction providers are unreadable)',
         coexistAutoOff: 'auto: off',
+        coexistAutoOffManual: 'auto: off (manual mode; /dcp compact only)',
+        coexistAutoOffConfig: 'auto: off (auto config is disabled)',
+        coexistGoStrategy: 'Adjust in Strategy',
+        coexistCompactLabel: '/compact handler',
+        coexistCompactOfficial: 'Official engine (compaction-basic)',
+        coexistCompactOwnerMine: 'dsh-dcp',
+        coexistCompactOwnerOther: 'Another compaction engine',
+        coexistCompactOwnerNone: 'Unavailable (no compaction engine at the root scope)',
+        coexistUnknown: 'Unknown',
+        coexistOfficialAutoLabel: 'Official auto compaction',
+        coexistOfficialAutoOn: 'Enabled',
+        coexistOfficialAutoOff: 'Disabled',
+        coexistOfficialAutoAbsent: 'Not loaded',
+        coexistMountLabel: 'Mount mode',
+        coexistMountIsolated: 'Isolated (coexists with official engine)',
+        coexistMountReplacement: 'Replacement (replaces official slot)',
+        coexistMountRoot: 'Root scope',
         coexistCompactMine: '/compact: dsh-dcp',
         coexistCompactOther: '/compact: another compaction engine',
         coexistCompactNone: '/compact: unavailable (no compaction engine at the root scope)',
@@ -408,6 +454,9 @@ window.__ModuleLoader__.load({
   --dcp-accent-ink: #FFFFFF;
   --dcp-accent-soft: #DDEEF0;
   --dcp-ok: #196A43;
+  --dcp-ok-bg: #E2F1E9;
+  --dcp-warn: #7E4A0D;
+  --dcp-warn-bg: #FBF0DC;
   --dcp-danger: #A1242E;
   --dcp-danger-bg: #F8E5E7;
   --dcp-focus: #0C5B66;
@@ -441,6 +490,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   --dcp-accent-ink: #0A1B1E;
   --dcp-accent-soft: #1B2E33;
   --dcp-ok: #6FCB95;
+  --dcp-ok-bg: #14261C;
+  --dcp-warn: #E3AD63;
+  --dcp-warn-bg: #2A2115;
   --dcp-danger: #F08A92;
   --dcp-danger-bg: #2F1A1E;
   --dcp-focus: #74C7D0;
@@ -658,11 +710,102 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.dsh-dcp-status-ready {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
 .dsh-dcp-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 16px;
+}
+.dsh-dcp-coexist-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dsh-dcp-state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--dcp-fs-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 2px 8px;
+  border-radius: var(--dcp-radius-sm);
+  white-space: nowrap;
+}
+.dsh-dcp-state-badge.is-ok {
+  background: var(--dcp-ok-bg);
+  color: var(--dcp-ok);
+}
+.dsh-dcp-state-badge.is-warn {
+  background: var(--dcp-warn-bg);
+  color: var(--dcp-warn);
+}
+.dsh-dcp-state-badge.is-muted {
+  background: var(--dcp-surface-2);
+  color: var(--dcp-ink-2);
+}
+.dsh-dcp-state {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--dcp-fs-sm);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.dsh-dcp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.dsh-dcp-state .dsh-dcp-dot {
+  margin-top: 6px;
+}
+.dsh-dcp-state.is-ok {
+  color: var(--dcp-ok);
+}
+.dsh-dcp-state.is-warn {
+  color: var(--dcp-warn);
+}
+.dsh-dcp-state.is-danger {
+  color: var(--dcp-danger);
+}
+.dsh-dcp-state.is-muted {
+  color: var(--dcp-ink-2);
+}
+.dsh-dcp-kv-coexist .dsh-dcp-kv-row {
+  grid-template-columns: 132px minmax(0, 1fr);
+}
+.dsh-dcp-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 4px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--dcp-radius-md);
+  border: 1px solid var(--dcp-line);
+  background: var(--dcp-surface-2);
+  color: var(--dcp-ink-2);
+  font-size: var(--dcp-fs-sm);
+  line-height: 1.6;
+}
+.dsh-dcp-notice svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-top: 3px;
+}
+.dsh-dcp-notice.is-warn {
+  background: var(--dcp-warn-bg);
+  border-color: transparent;
+  color: var(--dcp-warn);
 }
 .dsh-dcp-metric-card {
   background: var(--dcp-surface);
@@ -939,6 +1082,12 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   max-width: 240px;
 }
 .dsh-dcp-field-row.is-muted .dsh-dcp-field-name {
+  color: var(--dcp-ink-2);
+}
+.dsh-dcp-field-row.is-muted .dsh-dcp-field-control {
+  opacity: 0.72;
+}
+.dsh-dcp-field-row.is-muted .dsh-dcp-seg-btn.is-active {
   color: var(--dcp-ink-2);
 }
 .dsh-dcp-field-row.is-tags {
@@ -1278,6 +1427,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   .dsh-dcp-kv-row {
     grid-template-columns: 88px minmax(0, 1fr);
     gap: 10px;
+  }
+  .dsh-dcp-kv-coexist .dsh-dcp-kv-row {
+    grid-template-columns: 120px minmax(0, 1fr);
   }
   .dsh-dcp-card {
     padding: 14px;
@@ -1698,6 +1850,8 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       const statsTimerRef = useRef(null)
       const mountedRef = useRef(true)
       const pendingStatusFocusRef = useRef(false)
+      const pendingModeFocusRef = useRef(false)
+      const modeBtnRefs = useRef({})
       const tabRefs = useRef({})
       const statsStatus = stats && typeof stats.status === 'string' ? stats.status : 'loading'
 
@@ -1907,6 +2061,32 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         focusElement(pageRootRef)
       }, [statusFocusEpoch])
 
+      useEffect(() => {
+        if (!pendingModeFocusRef.current || activeTab !== 'strategy') return
+        pendingModeFocusRef.current = false
+        const targetKey = draft.mode === 'manual' ? 'manual' : 'auto'
+        const targetEl = modeBtnRefs.current[targetKey] || modeBtnRefs.current.auto || modeBtnRefs.current.manual
+        if (targetEl && typeof targetEl.focus === 'function') {
+          try { targetEl.focus({ preventScroll: true }) } catch (_e) { try { targetEl.focus() } catch (_e2) { /* ignore */ } }
+          return
+        }
+        const fallbackTab = tabRefs.current && tabRefs.current.strategy
+        if (fallbackTab && typeof fallbackTab.focus === 'function') {
+          try { fallbackTab.focus() } catch (_e) { /* ignore */ }
+        }
+      }, [activeTab, draft.mode])
+
+      const handleGoStrategy = () => {
+        pendingModeFocusRef.current = true
+        setActiveTab('strategy')
+        const targetKey = draft.mode === 'manual' ? 'manual' : 'auto'
+        const targetEl = modeBtnRefs.current[targetKey] || modeBtnRefs.current.auto || modeBtnRefs.current.manual
+        if (activeTab === 'strategy' && targetEl && typeof targetEl.focus === 'function') {
+          pendingModeFocusRef.current = false
+          try { targetEl.focus({ preventScroll: true }) } catch (_e) { try { targetEl.focus() } catch (_e2) { /* ignore */ } }
+        }
+      }
+
       const handleTopRefresh = () => {
         if (statsStatus === 'loading' || fetchInFlightRef.current) return
         restoreFocusRef.current = true
@@ -2114,7 +2294,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false })
       }
 
-      const segField = (key, labelKey, descKey, options) => {
+      const segField = (key, labelKey, descKey, options, opts) => {
         const label = tr(labelKey)
         const error = validation.errors[key]
         const value = draft[key]
@@ -2128,6 +2308,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           const active = value === opt.value
           return h('button', {
             key: opt.value,
+            ref: key === 'mode' ? (el) => { modeBtnRefs.current[opt.value] = el } : undefined,
             type: 'button',
             className: `dsh-dcp-seg-btn${active ? ' is-active' : ''}`,
             'data-value': opt.value,
@@ -2140,7 +2321,15 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             },
           }, tr(opt.labelKey))
         }))
-        return buildFieldRow({ fieldKey: key, label, desc: tr(descKey), error, control, labelable: false })
+        return buildFieldRow({
+          fieldKey: key,
+          label,
+          desc: tr(descKey),
+          error,
+          control,
+          labelable: false,
+          muted: Boolean(opts && opts.muted),
+        })
       }
 
       const tagField = (key, labelKey, descKey, placeholderKey) => {
@@ -2169,23 +2358,119 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         typeof stats.value.coexist === 'object' && !Array.isArray(stats.value.coexist)
         ? stats.value.coexist
         : null
-      let coexistCopy = ''
-      if (coexist) {
-        if (coexist.auto === 'on') coexistCopy = tr('coexistAutoOn')
-        else if (coexist.auto === 'paused') {
-          coexistCopy = coexist.pauseReason === 'other-engine'
+      const coexistCard = (() => {
+        if (!coexist) return null
+        let badgeTone = 'is-muted'
+        let stateTone = 'is-muted'
+        let badgeText = tr('coexistAutoBadgeOff')
+        let autoText = tr('coexistAutoOff')
+        if (coexist.auto === 'on') {
+          badgeTone = 'is-ok'
+          stateTone = 'is-ok'
+          badgeText = tr('coexistAutoBadgeOn')
+          autoText = tr('coexistAutoOn')
+        } else if (coexist.auto === 'paused') {
+          badgeTone = 'is-warn'
+          stateTone = 'is-warn'
+          badgeText = tr('coexistAutoBadgePaused')
+          autoText = coexist.pauseReason === 'other-engine'
             ? tr('coexistAutoPausedEngine')
             : tr('coexistAutoPausedUnreadable')
-        } else if (coexist.auto === 'off') coexistCopy = tr('coexistAutoOff')
-        const ownerKey = coexist.compactEngine === 'mine'
-          ? 'coexistCompactMine'
-          : coexist.compactEngine === 'other'
-            ? 'coexistCompactOther'
-            : coexist.compactEngine === 'none'
-              ? 'coexistCompactNone'
+        } else if (coexist.auto === 'off') {
+          autoText = coexist.pauseReason === 'manual'
+            ? tr('coexistAutoOffManual')
+            : coexist.pauseReason === 'auto-off'
+              ? tr('coexistAutoOffConfig')
+              : tr('coexistAutoOff')
+        } else {
+          autoText = tr('coexistUnknown')
+        }
+        const showGoStrategy = coexist.auto === 'off' && coexist.pauseReason === 'manual'
+        const compactNode = coexist.compactEngine === 'official'
+          ? tr('coexistCompactOfficial')
+          : coexist.compactEngine === 'mine'
+            ? tr('coexistCompactOwnerMine')
+            : coexist.compactEngine === 'other'
+              ? tr('coexistCompactOwnerOther')
+              : coexist.compactEngine === 'none'
+                ? h('span', { className: 'dsh-dcp-state is-danger' },
+                  h('span', { className: 'dsh-dcp-dot', 'aria-hidden': 'true' }),
+                  tr('coexistCompactOwnerNone'))
+                : tr('coexistUnknown')
+        const officialKey = coexist.officialAuto === 'on'
+          ? 'coexistOfficialAutoOn'
+          : coexist.officialAuto === 'off'
+            ? 'coexistOfficialAutoOff'
+            : coexist.officialAuto === 'absent'
+              ? 'coexistOfficialAutoAbsent'
+              : coexist.officialAuto === 'unknown'
+                ? 'coexistUnknown'
+                : null
+        const resolvedMount = coexist.mount === 'isolated' || coexist.mount === 'replacement' || coexist.mount === 'root'
+          ? coexist.mount
+          : coexist.isolated === true
+            ? 'isolated'
+            : coexist.replacementMount === true
+              ? 'replacement'
+              : coexist.isolated === false
+                ? 'root'
+                : null
+        const mountKey = resolvedMount === 'isolated'
+          ? 'coexistMountIsolated'
+          : resolvedMount === 'replacement'
+            ? 'coexistMountReplacement'
+            : resolvedMount === 'root'
+              ? 'coexistMountRoot'
               : null
-        if (coexistCopy && ownerKey) coexistCopy = `${coexistCopy} · ${tr(ownerKey)}`
-      }
+        return h('section', {
+          className: 'dsh-dcp-card dsh-dcp-coexist-card',
+          'data-coexist-card': '',
+          'data-coexist-auto': coexist.auto,
+          'data-compact-engine': coexist.compactEngine,
+        },
+        h('div', { className: 'dsh-dcp-card-head' },
+          h('h2', { className: 'dsh-dcp-card-title' }, tr('coexistTitle')),
+          h('div', { className: 'dsh-dcp-coexist-head-actions' },
+            h('span', { className: `dsh-dcp-state-badge ${badgeTone}` },
+              h('span', { className: 'dsh-dcp-dot', 'aria-hidden': 'true' }),
+              badgeText),
+            showGoStrategy
+              ? h('button', {
+                type: 'button',
+                className: 'dsh-dcp-btn dsh-dcp-btn-quiet dsh-dcp-btn-sm',
+                'data-testid': 'dcp-coexist-go-strategy',
+                onClick: handleGoStrategy,
+              }, tr('coexistGoStrategy'))
+              : null,
+          ),
+        ),
+        h('dl', { className: 'dsh-dcp-kv dsh-dcp-kv-coexist' },
+          h('div', { className: 'dsh-dcp-kv-row' },
+            h('dt', null, tr('coexistAutoLabel')),
+            h('dd', { className: 'dsh-dcp-coexist-status', 'data-coexist-auto': coexist.auto, 'data-compact-engine': coexist.compactEngine },
+              h('span', { className: `dsh-dcp-state ${stateTone}` },
+                h('span', { className: 'dsh-dcp-dot', 'aria-hidden': 'true' }),
+                autoText)),
+          ),
+          h('div', { className: 'dsh-dcp-kv-row' },
+            h('dt', null, tr('coexistCompactLabel')),
+            h('dd', { 'data-coexist-compact': coexist.compactEngine || 'unknown' }, compactNode),
+          ),
+          officialKey
+            ? h('div', { className: 'dsh-dcp-kv-row' },
+              h('dt', null, tr('coexistOfficialAutoLabel')),
+              h('dd', { 'data-coexist-official-auto': coexist.officialAuto }, tr(officialKey)),
+            )
+            : null,
+          mountKey
+            ? h('div', { className: 'dsh-dcp-kv-row' },
+              h('dt', null, tr('coexistMountLabel')),
+              h('dd', { 'data-coexist-mount': resolvedMount }, tr(mountKey)),
+            )
+            : null,
+        ),
+        )
+      })()
       const statsErrorMsg = stats && stats.error ? stats.error : ''
       const errorText = formatTemplate(tr('statsLoadFailed'), { msg: statsErrorMsg || tr('statsUnknownError') })
       const showTopRefresh = statsStatus === 'ready' || statsStatus === 'loading'
@@ -2274,13 +2559,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
               metricCard('statsShadowed', formatNumber(statsData.shadowedTokens)),
               metricCard('statsPruned', `${formatNumber(statsData.prunedTools)} / ${formatNumber(statsData.prunedTokens)}`),
             ),
-            coexistCopy
-              ? h('p', {
-                className: 'dsh-dcp-hint dsh-dcp-coexist-status',
-                'data-coexist-auto': coexist.auto,
-                'data-compact-engine': coexist.compactEngine,
-              }, coexistCopy)
-              : null,
+            coexistCard,
             h('section', { className: 'dsh-dcp-card' },
               h('div', { className: 'dsh-dcp-card-head' },
                 h('h2', { className: 'dsh-dcp-card-title' }, tr('statsSessions')),
@@ -2361,6 +2640,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         ),
       )
 
+      const isManualMode = draft.mode === 'manual'
       const triggersSection = h('section', { className: 'dsh-dcp-card', 'data-section': 'triggers' },
         h('div', { className: 'dsh-dcp-card-head' },
           h('h2', { className: 'dsh-dcp-card-title' }, tr('sectionTriggers')),
@@ -2371,25 +2651,44 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             { value: 'auto', labelKey: 'modeAuto' },
             { value: 'manual', labelKey: 'modeManual' },
           ]),
-          numberField('thresholdRatio', 'thresholdRatio', 'thresholdRatioHint', { ratio: true, min: 0.05, max: 1, step: 0.05 }),
-          numberField('headroomTokens', 'headroomTokens', 'headroomTokensHint', { min: 0, step: 1024 }),
+          isManualMode
+            ? h('div', { className: 'dsh-dcp-notice is-warn', role: 'status', 'data-mode-manual-notice': '' },
+              h('svg', {
+                width: 15,
+                height: 15,
+                viewBox: '0 0 16 16',
+                fill: 'none',
+                stroke: 'currentColor',
+                strokeWidth: 1.5,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+                'aria-hidden': 'true',
+              },
+              h('path', { d: 'M8 2.2 14 13H2L8 2.2z' }),
+              h('path', { d: 'M8 6.4v3.2M8 11.4h.01' }),
+              ),
+              h('span', null, tr('modeManualNotice')),
+            )
+            : null,
+          numberField('thresholdRatio', 'thresholdRatio', 'thresholdRatioHint', { ratio: true, min: 0.05, max: 1, step: 0.05, muted: isManualMode }),
+          numberField('headroomTokens', 'headroomTokens', 'headroomTokensHint', { min: 0, step: 1024, muted: isManualMode }),
           numberField('retainRatio', 'retainRatio', 'retainRatioHint', { min: 0, max: 0.95, step: 0.01 }),
           numberField('retainTokens', 'retainTokens', 'retainTokensHint', {
             min: 0,
             step: 512,
             placeholder: tr('retainTokensPlaceholder'),
           }),
-          numberField('roundInterval', 'roundInterval', 'roundIntervalHint', { min: 0, step: 1 }),
+          numberField('roundInterval', 'roundInterval', 'roundIntervalHint', { min: 0, step: 1, muted: isManualMode }),
           segField('onModelSwitch', 'onModelSwitch', 'onModelSwitchHint', [
             { value: 'notice', labelKey: 'switchNotice' },
             { value: 'auto', labelKey: 'switchAuto' },
             { value: 'off', labelKey: 'switchOff' },
-          ]),
+          ], { muted: isManualMode }),
           numberField('modelSwitchMinTokens', 'modelSwitchMinTokens', 'modelSwitchMinTokensHint', {
             min: 0,
             step: 1024,
             disabled: !writable || draft.onModelSwitch === 'off',
-            muted: draft.onModelSwitch === 'off',
+            muted: isManualMode || draft.onModelSwitch === 'off',
           }),
         ),
       )
