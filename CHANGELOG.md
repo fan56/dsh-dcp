@@ -3,6 +3,18 @@
 All notable changes to dsh-dcp are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.20.1] - 2026-12-25
+
+### Changed
+- **Structured Runtime & Coexistence card on the Status tab (`client/index.js`)** — replaced the bare coexistence text hint with a structured definition-list card showing automatic compaction state with status badge and dot, `/compact` handler ownership, official engine auto-compaction state, and mount mode (isolated / replacement / root). Keeps `section[data-section]` unchanged and hides the card cleanly when `coexist` is absent.
+- **Manual mode feedback and quick jump (`client/index.js`)** — added an inline warning notice beneath the `mode` control when `mode === 'manual'`, visually muted the five automatic trigger rows (`thresholdRatio`, `headroomTokens`, `roundInterval`, `onModelSwitch`, `modelSwitchMinTokens`) while keeping inputs editable and leaving retained-tail settings unmuted, and added an "Adjust in Strategy" button on the coexistence card (only when paused by manual mode) that jumps to the Compaction strategy tab and focuses the active `mode` button.
+- **Semantic tokens and bilingual copy (`client/index.js`)** — added light/dark `--dcp-ok-bg`, `--dcp-warn`, and `--dcp-warn-bg` tokens and 23 synchronized zh/en dictionary entries (keeping all existing keys intact).
+- **Regression tests (`test/client.test.js`)** — expanded coexistence card coverage (all `auto`/`pauseReason`/`compactEngine`/`officialAuto`/`mount` states and legacy fallbacks), added quick-jump focus test, manual-mode notice/muted test, and a CSS `:where()` descendant reset & token regression check (454/454 unit tests, 36/36 light/dark host-harness contrast checks ≥ 4.5:1, 4/4 isolated mutation checks).
+
+### Fixed
+- **Missing `/compact` ownership display for the official engine (`client/index.js`)** — handled `compactEngine === 'official'` explicitly (`官方引擎（compaction-basic）` / `Official engine (compaction-basic)`) instead of silently omitting it.
+- **Status card wrapping alignment (`client/index.js`)** — widened the coexistence definition-list label column (`132px`, narrow `120px`) to prevent orphan character wrapping on Chinese labels, and top-aligned status dots (`align-items: flex-start`) so multi-line status values stay anchored to the first line.
+
 ## [0.20.0] - 2026-12-24
 
 ### Added
