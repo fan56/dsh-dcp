@@ -75,7 +75,7 @@ test('recover returns the waterfall decision and passes the signal through', () 
 })
 
 test('pressure path feeds resolveCompactSpec its third argument from the routed envelope', async () => {
-  const engine = new DcpEngine(createMockCtx(), { headroomTokens: 500 })
+  const engine = new DcpEngine(createMockCtx(), { headroomTokens: 500, maxTokens: 300 })
   const session = {
     seq: 0,
     requestHeader: () => ({ config: { provider: 'p', model: 'm', maxTokens: 300 } }),
@@ -83,10 +83,9 @@ test('pressure path feeds resolveCompactSpec its third argument from the routed 
   const agent = { session }
   const ctx = /** @type {any} */ (engine).ctx
   ctx.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 1000 }, defaultMaxTokens: 8192 }) }
-  // 300 reserved + 500 headroom of the 1000-token window leaves a 200-token
-  // pressure budget → threshold floor(min(800, 200)) = 200; below it, no
-  // compaction and no error.
-  ctx.tokenMeter.measure = () => ({ totalTokens: 199, nodes: [] })
+  // 0.4.0-rc.1 compaction-pressure-trigger: trigger = floor(min(W*0.9, W-headroom))
+  // = floor(min(900, 500)) = 500; below it, no compaction and no error.
+  ctx.tokenMeter.measure = () => ({ totalTokens: 499, nodes: [] })
   assert.equal(await engine.compactIfNeeded(agent, 'pressure', undefined), null)
 })
 
@@ -102,7 +101,7 @@ test('pressure path throws the official reservation errors when budgets go negat
   ctx.tokenMeter.measure = () => ({ totalTokens: 900, nodes: [] })
   await assert.rejects(
     engine.compactIfNeeded(agent, 'pressure', undefined),
-    /reserves 300 completion tokens and 700 headroom tokens.*leaving no pressure budget/,
+    /compacts at 300 tokens of its 1000-token context window, which leaves a summary at most 525 output tokens, fewer than minSummaryTokens \(700\)/,
   )
 })
 
@@ -114,12 +113,11 @@ test('reservation falls back to the adapter default when the envelope has no cap
   }
   const agent = { session }
   const ctx = /** @type {any} */ (engine).ctx
-  // defaultMaxTokens 1000 swallows the whole window → message-budget error
   ctx.llm = { resolveModelInfo: async () => ({ context: { contextWindow: 1000 }, defaultMaxTokens: 1000 }) }
-  ctx.tokenMeter.measure = () => ({ totalTokens: 0, nodes: [] })
+  ctx.tokenMeter.measure = () => ({ totalTokens: 50, nodes: [] })
   await assert.rejects(
     engine.compactIfNeeded(agent, 'pressure', undefined),
-    /reserves 1000 completion tokens of its 1000-token context window, leaving no message budget/,
+    /compacts at 50 tokens of its 1000-token context window, which leaves a summary at most 712 output tokens, fewer than minSummaryTokens \(950\)/,
   )
 })
 
@@ -135,7 +133,7 @@ test('envelope maxTokens wins over the adapter default', async () => {
   ctx.tokenMeter.measure = () => ({ totalTokens: 900, nodes: [] })
   await assert.rejects(
     engine.compactIfNeeded(agent, 'pressure', undefined),
-    /reserves 300 completion tokens/,
+    /compacts at 300 tokens of its 1000-token context window, which leaves a summary at most 525 output tokens, fewer than minSummaryTokens \(700\)/,
   )
 })
 
