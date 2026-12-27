@@ -12,7 +12,9 @@
  * to `plugin:<name>` kinds, so pre-migration dsh-dcp notice rows replay as
  * `plugin:dsh-dcp` — lib/summarizer.js skips both spellings.
  */
-declare module '@deepseek-ai/dsh-llm' {
+import type {} from '@deepseek-ai/dsh-llm/types'
+
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /** dsh-dcp transcript row: a one-line compaction/model-switch account. */
     'dsh-dcp': {

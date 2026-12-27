@@ -37,11 +37,10 @@ window.__ModuleLoader__.load({
     const TAB_KEYS = ['status', 'strategy', 'protect']
 
     const DEFAULTS = Object.freeze({
-      thresholdRatio: 0.8,
-      headroomTokens: 65536,
+      thresholdRatio: 0.9,
+      headroomTokens: 32768,
       retainRatio: 0.16,
       retainTokens: undefined,
-      compactionRetries: 1,
       maxOverflowRetries: 1,
       dedup: true,
       purgeErrors: true,
@@ -120,7 +119,6 @@ window.__ModuleLoader__.load({
       'headroomTokens',
       'retainRatio',
       'retainTokens',
-      'compactionRetries',
       'maxOverflowRetries',
       'purgeErrorTurns',
       'maxItems',
@@ -245,8 +243,7 @@ window.__ModuleLoader__.load({
         emptyTags: '（当前为空）',
         removeTag: '移除 {tag}',
         sectionAdvanced: '高级重试',
-        sectionAdvancedDesc: '继承自 compaction-basic 的压力与溢出重试参数。',
-        compactionRetries: '压力压缩重试次数 (compactionRetries)',
+        sectionAdvancedDesc: '继承自 compaction-basic 的溢出恢复重试参数。',
         maxOverflowRetries: '溢出恢复重试次数 (maxOverflowRetries)',
         save: '保存配置',
         saving: '保存中…',
@@ -396,8 +393,7 @@ window.__ModuleLoader__.load({
         emptyTags: '(none)',
         removeTag: 'Remove {tag}',
         sectionAdvanced: 'Advanced Retries',
-        sectionAdvancedDesc: 'Pressure and overflow retry limits inherited from compaction-basic.',
-        compactionRetries: 'Compaction retries (compactionRetries)',
+        sectionAdvancedDesc: 'Overflow retry limit inherited from compaction-basic.',
         maxOverflowRetries: 'Overflow retries (maxOverflowRetries)',
         save: 'Save changes',
         saving: 'Saving…',
@@ -1509,9 +1505,6 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         retainTokens: typeof src.retainTokens === 'number' && Number.isInteger(src.retainTokens) && src.retainTokens >= 0
           ? src.retainTokens
           : undefined,
-        compactionRetries: typeof src.compactionRetries === 'number' && Number.isInteger(src.compactionRetries) && src.compactionRetries >= 0
-          ? src.compactionRetries
-          : DEFAULTS.compactionRetries,
         maxOverflowRetries: typeof src.maxOverflowRetries === 'number' && Number.isInteger(src.maxOverflowRetries) && src.maxOverflowRetries >= 0
           ? src.maxOverflowRetries
           : DEFAULTS.maxOverflowRetries,
@@ -1610,7 +1603,6 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       parseNum('retainRatio', { min: 0, max: 0.95, integer: false, errorKey: 'errRatioRetain' })
       parseNum('retainTokens', { min: 0, integer: true, optional: true, errorKey: 'errNonNegInt' })
       parseNum('headroomTokens', { min: 0, integer: true, errorKey: 'errNonNegInt' })
-      parseNum('compactionRetries', { min: 0, integer: true, errorKey: 'errNonNegInt' })
       parseNum('maxOverflowRetries', { min: 0, integer: true, errorKey: 'errNonNegInt' })
       if (!draft || draft.purgeErrors !== false) {
         parseNum('purgeErrorTurns', { min: 0, integer: true, errorKey: 'errNonNegInt' })
@@ -2743,7 +2735,6 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         ),
         h('p', { className: 'dsh-dcp-card-desc' }, tr('sectionAdvancedDesc')),
         h('div', { className: 'dsh-dcp-field-list' },
-          numberField('compactionRetries', 'compactionRetries', null, { min: 0, step: 1, hasDesc: false }),
           numberField('maxOverflowRetries', 'maxOverflowRetries', null, { min: 0, step: 1, hasDesc: false }),
         ),
       )

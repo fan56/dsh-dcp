@@ -354,7 +354,7 @@ test('client helpers: normalizeConfig, validateDraft, and diffOps', () => {
 
   const def = normalizeConfig({})
   assert.equal(def.notice, false, 'client default notice matches NOTICE_DEFAULT = false')
-  assert.equal(def.thresholdRatio, 0.8)
+  assert.equal(def.thresholdRatio, 0.9)
   assert.equal(def.retainRatio, 0.16)
   assert.equal(def.pruneBeforeCompact, true)
   assert.deepEqual(def.protectedTools, ['write', 'edit', 'apply_patch'])
@@ -420,16 +420,16 @@ test('DcpConfigPage renders three tabs, all 22 fields without duplicates, and se
   ]
   const expectedProtect = [
     'maxItems', 'maxItemChars', 'maxSummaryTokens', 'protectedTools', 'protectedFilePatterns',
-    'compactionRetries', 'maxOverflowRetries',
+    'maxOverflowRetries',
   ]
   const byTab = { status: [], strategy: [], protect: [] }
   for (const row of fieldRows) byTab[row.tab].push(row.key)
-  assert.equal(fieldRows.length, 22)
+  assert.equal(fieldRows.length, 21)
   assert.deepEqual(byTab.status, [])
   assert.deepEqual(byTab.strategy, expectedStrategy)
   assert.deepEqual(byTab.protect, expectedProtect)
   const uniqueKeys = new Set(fieldRows.map((row) => row.key))
-  assert.equal(uniqueKeys.size, 22)
+  assert.equal(uniqueKeys.size, 21)
   assert.deepEqual([...uniqueKeys].sort(), [...expectedStrategy, ...expectedProtect].sort())
 
   const panel = mod.__test.DcpSidebarPanel({ ctx: null, t })
@@ -510,14 +510,14 @@ test('advanced retry validation errors render inline with aria-invalid and visib
   protectTab.props.onClick()
   tree = render()
 
-  for (const key of ['compactionRetries', 'maxOverflowRetries']) {
+  for (const key of ['maxOverflowRetries']) {
     const input = findOne(tree, (n) => n.props && n.props['data-field'] === key)
     assert.ok(input, `${key} input must render`)
     input.props.onChange({ target: { value: '-1' } })
   }
   tree = render()
 
-  for (const key of ['compactionRetries', 'maxOverflowRetries']) {
+  for (const key of ['maxOverflowRetries']) {
     const input = findOne(tree, (n) => n.props && n.props['data-field'] === key)
     assert.equal(input.props['aria-invalid'], 'true')
     const row = findOne(tree, (n) => n.props && n.props['data-field-row'] === key)
@@ -1553,7 +1553,7 @@ test('read-only and missing state disable every control and show the read-only s
     assert.equal(textOf(status), '当前配置为只读，无法从界面修改。', label)
 
     const inputs = findAll(tree, (n) => n.type === 'input' && n.props && n.props['data-field'])
-    assert.ok(inputs.length >= 12, `${label}: inputs rendered`)
+    assert.ok(inputs.length >= 11, `${label}: inputs rendered`)
     for (const input of inputs) {
       assert.equal(input.props.disabled, true, `${label}: input ${input.props['data-field']} disabled`)
     }
@@ -1639,7 +1639,7 @@ test('presets, reset defaults, and discard only edit the draft without calling m
 
   byTestId(tree, 'dcp-reset-defaults').props.onClick()
   tree = render()
-  assert.equal(fieldInput(tree, 'thresholdRatio').props.value, '0.8')
+  assert.equal(fieldInput(tree, 'thresholdRatio').props.value, '0.9')
   assert.equal(fieldInput(tree, 'roundInterval').props.value, '50')
   assert.equal(segButton(tree, 'language', 'en').props['aria-pressed'], 'true')
   assert.equal(segButton(tree, 'mode', 'auto').props['aria-pressed'], 'true', 'reset defaults sets mode to auto')
