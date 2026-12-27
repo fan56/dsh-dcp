@@ -298,7 +298,7 @@ function mountTagEditor(options = {}) {
   }
 }
 
-test('client/index.js registers main panel and sidebar entry only', () => {
+test('client/index.js registers plugins.bundle.config, main panel, and sidebar entry', () => {
   const { mod } = loadClientModule()
   const regs = []
   const disposers = []
@@ -334,11 +334,13 @@ test('client/index.js registers main panel and sidebar entry only', () => {
   assert.ok(dictRegistered[0].dict.zh && dictRegistered[0].dict.en)
   const registered = regs.map((r) => [r.opts.name, r.opts.key ?? r.opts.id])
   assert.deepEqual(registered, [
+    ['plugins.bundle.config', '@aiwayds/dsh-dcp'],
     ['main', 'dsh-dcp'],
     ['sidebar.panellist', 'dsh-dcp'],
   ])
-  // Regression guard: configuration must not be exposed on the plugin page.
-  assert.ok(!registered.some(([name]) => name === 'plugins.bundle.config' || name === 'plugins.row.config'))
+  assert.ok(!registered.some(([name]) => name === 'plugins.row.config'))
+  const bundleEntry = regs.find((r) => r.opts.name === 'plugins.bundle.config')
+  assert.equal(bundleEntry.opts.locale, 'dshDcp')
   const sidebarEntry = regs.find((r) => r.opts.name === 'sidebar.panellist')
   assert.equal(sidebarEntry.opts.label(), 'DCP')
   const iconEl = sidebarEntry.component({ size: 18 })
@@ -354,6 +356,11 @@ test('client helpers: normalizeConfig, validateDraft, and diffOps', () => {
 
   const def = normalizeConfig({})
   assert.equal(def.notice, false, 'client default notice matches NOTICE_DEFAULT = false')
+  assert.equal(def.showInSidebar, true, 'client default showInSidebar is true')
+  assert.equal(normalizeConfig({ showInSidebar: false }).showInSidebar, false)
+  assert.deepEqual(diffOps({ showInSidebar: true }, { ...def, showInSidebar: false }), [
+    { op: 'set', path: ['showInSidebar'], value: false },
+  ])
   assert.equal(def.thresholdRatio, 0.9)
   assert.equal(def.retainRatio, 0.16)
   assert.equal(def.pruneBeforeCompact, true)
@@ -424,13 +431,13 @@ test('DcpConfigPage renders three tabs, all 22 fields without duplicates, and se
   ]
   const byTab = { status: [], strategy: [], protect: [] }
   for (const row of fieldRows) byTab[row.tab].push(row.key)
-  assert.equal(fieldRows.length, 21)
-  assert.deepEqual(byTab.status, [])
+  assert.equal(fieldRows.length, 22)
+  assert.deepEqual(byTab.status, ['showInSidebar'])
   assert.deepEqual(byTab.strategy, expectedStrategy)
   assert.deepEqual(byTab.protect, expectedProtect)
   const uniqueKeys = new Set(fieldRows.map((row) => row.key))
-  assert.equal(uniqueKeys.size, 21)
-  assert.deepEqual([...uniqueKeys].sort(), [...expectedStrategy, ...expectedProtect].sort())
+  assert.equal(uniqueKeys.size, 22)
+  assert.deepEqual([...uniqueKeys].sort(), ['showInSidebar', ...expectedStrategy, ...expectedProtect].sort())
 
   const panel = mod.__test.DcpSidebarPanel({ ctx: null, t })
   assert.equal(panel.type, 'div')
@@ -813,7 +820,7 @@ test('switches are native role=switch buttons with boolean aria-checked and loca
     const { render } = mountPage({ connection: null, locale })
     const tree = render()
     const switches = findAll(tree, (n) => n.props && n.props.role === 'switch')
-    assert.equal(switches.length, 4)
+    assert.equal(switches.length, 5)
     for (const sw of switches) {
       assert.equal(sw.type, 'button')
       assert.equal(typeof sw.props['aria-checked'], 'boolean')
@@ -1562,7 +1569,7 @@ test('read-only and missing state disable every control and show the read-only s
     for (const range of ranges) assert.equal(range.props.disabled, true, `${label}: range disabled`)
 
     const switches = findAll(tree, (n) => n.props && n.props.role === 'switch')
-    assert.equal(switches.length, 4, label)
+    assert.equal(switches.length, 5, label)
     for (const sw of switches) assert.equal(sw.props.disabled, true, `${label}: switch disabled`)
 
     const segBtns = findAll(tree, (n) => n.type === 'button' && n.props && n.props['data-value'] !== undefined)
@@ -2117,4 +2124,178 @@ test('client source avoids prototype theme hooks and hardcoded switch labels', (
   assert.ok(clientSource.includes("tr('toggleOn')"))
   assert.ok(clientSource.includes("tr('toggleOff')"))
   assert.ok(!/\?\s*'开'\s*:\s*'关'/.test(clientSource))
+})
+
+test('DcpPluginConfig renders embedded view without duplicate title and binds late configForms', () => {
+  const rt = createTestRuntime()
+  const { mod } = loadClientModule(rt.React)
+  const { DcpPluginConfig, LiveConfigHost, dictionaries } = mod.__test
+  const t = (key) => dictionaries.zh[key] ?? key
+
+  // Embedded wrapper has no duplicate title header and no standalone panel class.
+  const embedded = DcpPluginConfig({ ctx: null, t, form: undefined })
+  assert.equal(embedded.type, 'div')
+  assert.equal(embedded.props['data-dcp-plugin-config'], '')
+  assert.equal(embedded.props.className, 'dsh-dcp-embedded')
+  assert.equal(embedded.props['data-dcp-sidebar-panel'], undefined)
+  assert.equal(embedded.children[0].props.header, null)
+  assert.equal(embedded.children[0].props.providedForm, undefined)
+
+  // Late configForms activation via ctx.inject(['configForms'], cb).
+  let snapshot = { status: 'ready', value: { showInSidebar: true }, revision: 1, writable: true }
+  const listeners = new Set()
+  const form = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+    mutate: async () => true,
+  }
+  /** @type {((s: any) => void) | null} */
+  let injectCb = null
+  let formsReady = false
+  const ctx = {
+    get(name) {
+      if (name === 'configForms' && formsReady) return { get: (id) => (id === 'dsh-dcp' ? form : undefined) }
+      return undefined
+    },
+    inject(deps, cb) {
+      if (Array.isArray(deps) && deps.includes('configForms')) injectCb = cb
+      return () => { injectCb = null }
+    },
+  }
+
+  let tree = rt.render(LiveConfigHost, { ctx, t, providedForm: undefined, header: null })
+  assert.ok(findOne(tree, (n) => n.props && n.props['data-dcp-config-unavailable'] !== undefined))
+  assert.equal(typeof injectCb, 'function', 'LiveConfigHost must subscribe to late configForms')
+
+  formsReady = true
+  const fire = /** @type {any} */ (injectCb)
+  fire(ctx)
+  tree = rt.render(LiveConfigHost, { ctx, t, providedForm: undefined, header: null })
+  assert.equal(tree.type, mod.__test.DcpConfigPage)
+  assert.equal(tree.props.header, null)
+  assert.deepEqual(tree.props.state, snapshot)
+  const pageRt = createTestRuntime()
+  const { mod: pageMod } = loadClientModule(pageRt.React)
+  const pageTree = pageRt.render(pageMod.__test.DcpConfigPage, tree.props)
+  assert.equal(findOne(pageTree, (n) => n.type === 'header' && n.props && n.props.className === 'dsh-dcp-panel-head'), undefined)
+  assert.ok(findOne(pageTree, (n) => n.props && n.props['data-field-row'] === 'showInSidebar'))
+  pageRt.unmount()
+  rt.unmount()
+})
+
+test('sidebar.panellist mounts and disposes reactively on showInSidebar while main stays registered', () => {
+  const { mod } = loadClientModule()
+  const { shouldShowSidebar } = mod.__test
+  assert.equal(shouldShowSidebar(undefined), true)
+  assert.equal(shouldShowSidebar({ status: 'loading', value: { showInSidebar: false } }), true)
+  assert.equal(shouldShowSidebar({ status: 'error', value: { showInSidebar: false } }), true)
+  assert.equal(shouldShowSidebar({ status: 'ready', value: {} }), true)
+  assert.equal(shouldShowSidebar({ status: 'ready', value: { showInSidebar: true } }), true)
+  assert.equal(shouldShowSidebar({ status: 'ready', value: { showInSidebar: false } }), false)
+
+  const mountLifecycle = (initialSnapshot, late = false) => {
+    let snapshot = initialSnapshot
+    const listeners = new Set()
+    const form = {
+      getSnapshot: () => snapshot,
+      subscribe(fn) {
+        listeners.add(fn)
+        return () => { listeners.delete(fn) }
+      },
+    }
+    let formsReady = !late
+    /** @type {((s: any) => void) | null} */
+  let injectCb = null
+    const active = new Map()
+    const events = []
+    const disposers = []
+    const ctx = {
+      effect(fn) {
+        const d = fn()
+        if (typeof d === 'function') disposers.push(d)
+      },
+      get(name) {
+        if (name === 'configForms' && formsReady) return { get: (id) => (id === 'dsh-dcp' ? form : undefined) }
+        return undefined
+      },
+      inject(deps, cb) {
+        if (Array.isArray(deps) && deps.includes('configForms')) injectCb = cb
+        return () => { injectCb = null }
+      },
+      locale: {
+        register: () => () => {},
+        bind: () => (k) => k,
+      },
+      slots: {
+        inject(_name, cb) {
+          return cb()
+        },
+        register(opts) {
+          const slotKey = `${opts.name}:${opts.key ?? opts.id}`
+          active.set(slotKey, opts)
+          events.push(['mount', slotKey])
+          return () => {
+            active.delete(slotKey)
+            events.push(['dispose', slotKey])
+          }
+        },
+      },
+    }
+    mod.apply(ctx)
+    return {
+      active,
+      events,
+      setSnapshot(next) {
+        snapshot = next
+        for (const fn of [...listeners]) fn()
+      },
+      activateForms() {
+        formsReady = true
+        if (injectCb) injectCb(ctx)
+      },
+      disposeAll() {
+        for (const d of disposers) d()
+      },
+    }
+  }
+
+  // Case 1: Starts hidden when showInSidebar is already false; main & bundle config stay mounted.
+  {
+    const h = mountLifecycle({ status: 'ready', value: { showInSidebar: false } })
+    assert.equal(h.active.has('main:dsh-dcp'), true)
+    assert.equal(h.active.has('plugins.bundle.config:@aiwayds/dsh-dcp'), true)
+    assert.equal(h.active.has('sidebar.panellist:dsh-dcp'), false)
+
+    // Turning true remounts sidebar entry immediately.
+    h.setSnapshot({ status: 'ready', value: { showInSidebar: true } })
+    assert.equal(h.active.has('sidebar.panellist:dsh-dcp'), true)
+    assert.equal(h.active.has('main:dsh-dcp'), true)
+
+    // Turning false disposes sidebar entry immediately while main stays registered.
+    h.setSnapshot({ status: 'ready', value: { showInSidebar: false } })
+    assert.equal(h.active.has('sidebar.panellist:dsh-dcp'), false)
+    assert.equal(h.active.has('main:dsh-dcp'), true)
+
+    // Loading/error snapshots fail open.
+    h.setSnapshot({ status: 'error', value: { showInSidebar: false } })
+    assert.equal(h.active.has('sidebar.panellist:dsh-dcp'), true)
+
+    h.disposeAll()
+    assert.equal(h.active.has('sidebar.panellist:dsh-dcp'), false)
+  }
+
+  // Case 2: Late configForms activation starts mounted (fail-open), then hides when snapshot reports false.
+  {
+    const h = mountLifecycle({ status: 'ready', value: { showInSidebar: false } }, true)
+    assert.equal(h.active.has('sidebar.panellist:dsh-dcp'), true)
+    h.activateForms()
+    assert.equal(h.active.has('sidebar.panellist:dsh-dcp'), false)
+    assert.equal(h.active.has('main:dsh-dcp'), true)
+    h.setSnapshot({ status: 'ready', value: { showInSidebar: true } })
+    assert.equal(h.active.has('sidebar.panellist:dsh-dcp'), true)
+    h.disposeAll()
+  }
 })

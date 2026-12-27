@@ -1,12 +1,13 @@
 /**
  * dsh-dcp, browser half (serves both Web and Desktop via dsh-client-modules).
  *
- * Registers the configuration page only on the left sidebar navigation entry:
- * - `main` keyed `dsh-dcp` (panel rendered after selecting the sidebar entry)
- * - `sidebar.panellist` id `dsh-dcp` (navigation row)
- *
- * The plugin-page slots (`plugins.bundle.config` / `plugins.row.config`) are
- * intentionally not registered, so configuration is not exposed on the plugin detail page.
+ * Registers the configuration UI on both the Plugin Detail Settings tab and
+ * the left sidebar navigation entry:
+ * - `plugins.bundle.config` keyed `@aiwayds/dsh-dcp` (embedded view without
+ *   a duplicate title header or standalone scroll container)
+ * - `main` keyed `dsh-dcp` (standalone panel opened from the sidebar entry)
+ * - `sidebar.panellist` id `dsh-dcp` (navigation row, reactively mounted when
+ *   `showInSidebar !== false`)
  *
  * The page is split into three tabs (status / compaction strategy / protection &
  * advanced) with a shared sticky save bar. All editable keys are `.volatile()` on
@@ -58,6 +59,7 @@ window.__ModuleLoader__.load({
       onModelSwitch: 'notice',
       modelSwitchMinTokens: 32768,
       mode: 'auto',
+      showInSidebar: true,
     })
 
     const PRESETS = Object.freeze({
@@ -112,7 +114,7 @@ window.__ModuleLoader__.load({
     })
 
     const ARRAY_KEYS = new Set(['protectedTools', 'protectedFilePatterns'])
-    const BOOLEAN_KEYS = new Set(['dedup', 'purgeErrors', 'pruneBeforeCompact', 'notice'])
+    const BOOLEAN_KEYS = new Set(['dedup', 'purgeErrors', 'pruneBeforeCompact', 'notice', 'showInSidebar'])
     const ENUM_KEYS = new Set(['language', 'tokenEstimate', 'onModelSwitch', 'mode'])
     const NUMBER_KEYS = [
       'thresholdRatio',
@@ -133,6 +135,8 @@ window.__ModuleLoader__.load({
         panelLabel: 'DCP 压缩',
         panelTitle: 'dsh-dcp 上下文压缩',
         panelDesc: '零 LLM 确定性压缩与表面剪枝；保存后立即生效，无需重启。',
+        showInSidebar: '显示在左侧导航栏',
+        showInSidebarHint: '控制是否在左侧栏显示「DCP 压缩」入口；关闭后仍可在插件详情的「设置」页调整。',
         statsTitle: '运行统计',
         statsRefresh: '刷新',
         statsRefreshing: '刷新中…',
@@ -283,6 +287,8 @@ window.__ModuleLoader__.load({
         panelLabel: 'DCP',
         panelTitle: 'dsh-dcp Context Pruning',
         panelDesc: 'Deterministic zero-LLM compaction & surface pruning; saved edits apply immediately without restart.',
+        showInSidebar: 'Show in left sidebar',
+        showInSidebarHint: 'Show the "DCP" entry in the left sidebar. You can still configure dsh-dcp from the plugin detail Settings tab when hidden.',
         statsTitle: 'Live stats',
         statsRefresh: 'Refresh',
         statsRefreshing: 'Refreshing…',
@@ -547,6 +553,39 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   line-height: 1.6;
   letter-spacing: 0.01em;
   -webkit-font-smoothing: antialiased;
+}
+.dsh-dcp-embedded {
+  width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
+.dsh-dcp-embedded .dsh-dcp-tabsbar {
+  padding-top: 0;
+  background: var(--dcp-surface);
+  border-bottom: 1px solid var(--dcp-line);
+}
+.dsh-dcp-embedded .dsh-dcp-tabsbar-inner {
+  padding: 8px 0;
+}
+.dsh-dcp-embedded .dsh-dcp-content {
+  padding: 12px 0 16px;
+}
+.dsh-dcp-embedded .dsh-dcp-savebar {
+  border: 1px solid var(--dcp-line);
+  border-radius: var(--dcp-radius-md);
+}
+.dsh-dcp-embedded .dsh-dcp-savebar-inner {
+  padding: 10px 12px;
+}
+.dsh-dcp-embedded .dsh-dcp-unavailable {
+  padding: 12px 0;
+}
+.dsh-dcp-display-card {
+  padding: 12px 16px;
+}
+.dsh-dcp-display-card .dsh-dcp-field-row {
+  padding: 0;
+  border-bottom: 0;
 }
 .dsh-dcp-panel [hidden],
 .dsh-dcp-cfg [hidden] {
@@ -1442,6 +1481,12 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
   .dsh-dcp-tag-add .dsh-dcp-btn {
     flex: 1 1 auto;
   }
+  .dsh-dcp-tag-input {
+    flex: 1 1 180px;
+  }
+  .dsh-dcp-display-card {
+    padding: 12px 14px;
+  }
 }
 @container dsh-dcp-topbar (max-width: 560px) {
   .dsh-dcp-tabsbar-inner {
@@ -1542,6 +1587,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           ? src.modelSwitchMinTokens
           : DEFAULTS.modelSwitchMinTokens,
         mode: src.mode === 'manual' || src.mode === 'auto' ? src.mode : DEFAULTS.mode,
+        showInSidebar: typeof src.showInSidebar === 'boolean' ? src.showInSidebar : DEFAULTS.showInSidebar,
       }
     }
 
@@ -1775,6 +1821,23 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     function configFormOf(ctx) {
       const forms = ctx && typeof ctx.get === 'function' ? ctx.get('configForms') : undefined
       return forms && typeof forms.get === 'function' ? forms.get(ENTRY_ID) : undefined
+    }
+
+    /** Read the latest snapshot from either a `{ getSnapshot }` or `{ state }` form handle. */
+    function readFormSnapshot(form) {
+      if (!form || typeof form !== 'object') return undefined
+      if (typeof form.getSnapshot === 'function') return form.getSnapshot()
+      if (form.state) return form.state
+      return undefined
+    }
+
+    /** Fail-open sidebar visibility predicate: hide only when `showInSidebar === false`. */
+    function shouldShowSidebar(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return true
+      if (snapshot.status === 'loading' || snapshot.status === 'error') return true
+      const value = snapshot.value
+      if (!value || typeof value !== 'object') return true
+      return value.showInSidebar !== false
     }
 
     /** Three-column field row (info / control / feedback). */
@@ -2582,6 +2645,12 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         return null
       })()
 
+      const displayCard = h('div', { className: 'dsh-dcp-card dsh-dcp-display-card' },
+        h('div', { className: 'dsh-dcp-field-list' },
+          switchField('showInSidebar', 'showInSidebar', 'showInSidebarHint'),
+        ),
+      )
+
       const statusSection = h('section', {
         className: 'dsh-dcp-tabpanel',
         role: 'tabpanel',
@@ -2606,6 +2675,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           )
           : null,
         staleBanner,
+        displayCard,
         statsBody,
       )
 
@@ -2861,24 +2931,47 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     /** Wrapper that binds a live `configForms` entry when rendered without `props.form`. */
     function LiveConfigHost({ ctx, t, providedForm, header }) {
       const tr = translatorOf(t)
-      const form = providedForm || configFormOf(ctx)
-      const readSnapshot = () => {
-        if (form && form.state) return form.state
-        if (form && typeof form.getSnapshot === 'function') return form.getSnapshot()
-        return undefined
-      }
-      const [snapshot, setSnapshot] = useState(readSnapshot)
+      const [lateForm, setLateForm] = useState(() => (providedForm ? undefined : configFormOf(ctx)))
+      const form = providedForm || lateForm
+      const [snapshot, setSnapshot] = useState(() => readFormSnapshot(form))
       const [loadTimedOut, setLoadTimedOut] = useState(false)
 
       useEffect(() => {
-        setLoadTimedOut(false)
-        if (form && form.state && typeof form.subscribe !== 'function') {
-          setSnapshot(form.state)
+        if (providedForm) {
+          setLateForm(undefined)
           return undefined
         }
-        if (!form || typeof form.subscribe !== 'function') return undefined
-        setSnapshot(typeof form.getSnapshot === 'function' ? form.getSnapshot() : undefined)
-        const unsubscribe = form.subscribe(() => setSnapshot(form.getSnapshot()))
+        const existing = configFormOf(ctx)
+        if (existing) {
+          setLateForm(existing)
+          setSnapshot(readFormSnapshot(existing))
+          return undefined
+        }
+        if (!ctx || typeof ctx.inject !== 'function') return undefined
+        let active = true
+        const dispose = ctx.inject(['configForms'], (scope) => {
+          if (!active) return
+          const next = configFormOf(scope) || configFormOf(ctx)
+          if (next) {
+            setLateForm(next)
+            setSnapshot(readFormSnapshot(next))
+          }
+        })
+        return () => {
+          active = false
+          if (typeof dispose === 'function') dispose()
+        }
+      }, [ctx, providedForm])
+
+      useEffect(() => {
+        setLoadTimedOut(false)
+        if (!form) {
+          setSnapshot(undefined)
+          return undefined
+        }
+        setSnapshot(readFormSnapshot(form))
+        if (typeof form.subscribe !== 'function') return undefined
+        const unsubscribe = form.subscribe(() => setSnapshot(readFormSnapshot(form)))
         return () => {
           if (typeof unsubscribe === 'function') unsubscribe()
         }
@@ -2941,6 +3034,14 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       )
     }
 
+    /** Embedded settings view rendered inside Plugin Detail `设置` tab (no duplicate title or scroll container). */
+    function DcpPluginConfig({ ctx, t, form }) {
+      const tr = translatorOf(t)
+      return h('div', { className: 'dsh-dcp-embedded', 'data-dcp-plugin-config': '' },
+        h(LiveConfigHost, { ctx, t: tr, providedForm: form, header: null }),
+      )
+    }
+
     /** Standalone panel opened from the left sidebar navigation entry. */
     function DcpSidebarPanel({ ctx, t }) {
       const tr = translatorOf(t)
@@ -2969,6 +3070,18 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         }, 'dsh-dcp: config page styles')
       }
 
+      const PluginConfig = (props) => h(DcpPluginConfig, {
+        ctx,
+        t: typeof props?.t === 'function' ? props.t : t,
+        form: props?.form,
+      })
+
+      ctx.effect(() => ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+        name: 'plugins.bundle.config',
+        key: PACKAGE_NAME,
+        locale: NS,
+      }, PluginConfig)), 'dsh-dcp: plugin bundle config')
+
       const SidebarPanel = (props) => h(DcpSidebarPanel, {
         ctx,
         t: typeof props.t === 'function' ? props.t : t,
@@ -2980,13 +3093,84 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         locale: NS,
       }, SidebarPanel)), 'dsh-dcp: main panel')
 
-      ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-        name: 'sidebar.panellist',
-        id: PANEL_ID,
-        order: 45,
-        label: () => ctx.locale.bind(NS)('panelLabel'),
-        locale: NS,
-      }, DcpPanelIcon)), 'dsh-dcp: sidebar entry')
+      ctx.effect(() => {
+        let active = true
+        let sidebarMounted = false
+        let disposeSidebar = null
+        let attachedForm = null
+        let unsubForm = null
+        let disposeInject = null
+
+        const mountSidebar = () => {
+          if (!active || sidebarMounted) return
+          sidebarMounted = true
+          disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist',
+            id: PANEL_ID,
+            order: 45,
+            label: () => ctx.locale.bind(NS)('panelLabel'),
+            locale: NS,
+          }, DcpPanelIcon))
+        }
+
+        const unmountSidebar = () => {
+          if (!sidebarMounted) return
+          sidebarMounted = false
+          const dispose = disposeSidebar
+          disposeSidebar = null
+          if (typeof dispose === 'function') dispose()
+        }
+
+        const syncSidebar = (visible) => {
+          if (visible) mountSidebar()
+          else unmountSidebar()
+        }
+
+        const attachForm = (form) => {
+          if (!active || !form || form === attachedForm) return
+          if (typeof unsubForm === 'function') {
+            unsubForm()
+            unsubForm = null
+          }
+          attachedForm = form
+          syncSidebar(shouldShowSidebar(readFormSnapshot(form)))
+          if (typeof form.subscribe === 'function') {
+            unsubForm = form.subscribe(() => {
+              if (!active) return
+              syncSidebar(shouldShowSidebar(readFormSnapshot(form)))
+            })
+          }
+        }
+
+        const initialForm = configFormOf(ctx)
+        if (initialForm) {
+          attachForm(initialForm)
+        } else {
+          // Fail open while configForms is absent or loading.
+          syncSidebar(true)
+        }
+
+        if (typeof ctx.inject === 'function') {
+          disposeInject = ctx.inject(['configForms'], (scope) => {
+            if (!active) return
+            const nextForm = configFormOf(scope) || configFormOf(ctx)
+            if (nextForm) attachForm(nextForm)
+          })
+        }
+
+        return () => {
+          active = false
+          if (typeof unsubForm === 'function') {
+            unsubForm()
+            unsubForm = null
+          }
+          if (typeof disposeInject === 'function') {
+            disposeInject()
+            disposeInject = null
+          }
+          unmountSidebar()
+        }
+      }, 'dsh-dcp: sidebar entry')
     }
 
     return {
@@ -3007,7 +3191,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         DcpConfigPage,
         LiveConfigHost,
         DcpPanelIcon,
+        DcpPluginConfig,
         DcpSidebarPanel,
+        shouldShowSidebar,
         STATS_RPC_TIMEOUT_MS,
         FORM_LOAD_TIMEOUT_MS,
       },

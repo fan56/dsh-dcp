@@ -28,6 +28,7 @@ test('resolveDcpConfig fills defaults and freezes', () => {
   assert.equal(resolved.maxItemChars, 200)
   assert.equal(resolved.maxSummaryTokens, 2048)
   assert.equal(resolved.language, 'en')
+  assert.equal(resolved.showInSidebar, true)
   assert.deepEqual(resolved.protectedTools, ['write', 'edit', 'apply_patch'])
   assert.deepEqual(resolved.protectedFilePatterns, [])
   assert.throws(() => { /** @type {any} */ (resolved).dedup = false }, /Cannot assign/)
@@ -71,6 +72,22 @@ test('resolveDcpConfig defaults roundInterval and notice to off, and validates b
   assert.throws(() => resolveDcpConfig({ roundInterval: '100' }), /roundInterval must be a non-negative integer/)
   assert.equal(resolveDcpConfig({ notice: true }).notice, true, 'an explicit notice: true still opts in')
   assert.throws(() => resolveDcpConfig({ notice: 'no' }), /notice must be a boolean/)
+})
+
+test('resolveDcpConfig and splitConfig handle showInSidebar as a volatile DCP knob', () => {
+  assert.equal(resolveDcpConfig({}).showInSidebar, true)
+  assert.equal(resolveDcpConfig({ showInSidebar: false }).showInSidebar, false)
+  assert.throws(() => resolveDcpConfig({ showInSidebar: 'no' }), /showInSidebar must be a boolean/)
+
+  const { basic, dcp } = splitConfig({ thresholdRatio: 0.7, showInSidebar: false })
+  assert.deepEqual(basic, { thresholdRatio: 0.7 })
+  assert.deepEqual(dcp, { showInSidebar: false })
+
+  const empty = /** @type {any} */ (DcpEngine.Config({}))
+  assert.equal(typeof empty.showInSidebar?.get, 'function', 'showInSidebar is a volatile reference')
+  assert.equal(empty.showInSidebar.get(), true)
+  const hidden = /** @type {any} */ (DcpEngine.Config({ showInSidebar: false }))
+  assert.equal(hidden.showInSidebar.get(), false)
 })
 
 test('runtime settable keys are a closed documented set', () => {
