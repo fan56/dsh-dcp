@@ -39,7 +39,7 @@ description: "dsh 压缩引擎插件（@aiwayds/dsh-dcp）使用与配置指南�
 
 ## 配置键
 
-dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
+dsh-dcp 自有键（除 `thresholdRatio` 与 `uiLanguage` 外全部可用 `/dcp set` 调）：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -50,6 +50,7 @@ dsh-dcp 自有键（除 `thresholdRatio` 外全部可用 `/dcp set` 调）：
 | `maxItems` / `maxItemChars` | 10 / 200 | 摘要密度（条数 / 单条字符上限） |
 | `maxSummaryTokens` | 2048 | 摘要 token 预算 |
 | `language` | `en`（代码默认；bundle 挂载默认 `zh`） | 摘要语言；`zh` 额外识别中文报错和"待办：" |
+| `uiLanguage` | `auto` | 本插件界面文字（左栏面板、设置页、侧栏标签）的语言：`auto`（跟随 dsh，与之前行为一致）/ `zh` / `en` / `ru`，显式值只覆盖本插件，不影响摘要/通知/命令的输出语言 `language`；在插件详情页 Settings 标签的「压缩策略」页（紧挨在 Language 控件后面）或配置文件里设置，**不能**用 `/dcp set` 改；不覆盖插件列表卡片的标题与描述（宿主按 dsh 语言渲染）与 TUI 只读状态胶囊（仍为英文）；dsh 语言设为 Русский 时 `auto` 自动跟随（`uiLanguage: ru` 可显式指定俄语界面） |
 | `tokenEstimate` | `cjk` | CJK（中/日/韩/全角）按 ~2 字符/token 计价；`ascii` 与宿主一致 |
 | `protectedTools` | `['write', 'edit', 'apply_patch']` | 写侧工具（子串或 glob 如 `mcp__*`）跳过 dedup/剪枝 |
 | `protectedFilePatterns` | `[]` | 文件 glob 保护名单（如 `**/AGENTS.md`、`*.env`），跳过剪枝且检查点置顶 |

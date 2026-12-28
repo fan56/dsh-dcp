@@ -40,6 +40,7 @@ dsh-dcp 的技术参考：配置键全表、`/dcp` 命令全表、触发机制�
 | `maxItemChars` | `200` | 单条目最大字符数（超长截断加省略号） |
 | `maxSummaryTokens` | `2048` | 摘要 token 预算上限 |
 | `language` | `en`（挂载写 `zh`） | 摘要语言；`zh` 额外启用中文报错关键词（失败/错误/报错/异常/找不到等）与「待办：」标记识别 |
+| `uiLanguage` | `auto` | 本插件自己的界面文字（左栏面板、设置页、侧栏标签）使用的语言：`auto`（跟随 dsh，与之前行为一致）/ `zh` / `en` / `ru`。显式值只覆盖本插件，与摘要/通知/命令的输出语言 `language` 互不影响。在插件详情页 Settings 标签的「压缩策略」页设置（紧挨在 Language 控件后面），或直接写配置文件；**不能**通过 `/dcp set` 修改。不覆盖插件列表里的卡片标题与描述（由宿主按 dsh 语言渲染），TUI 的只读状态胶囊仍是英文。dsh 语言设为 Русский 时 `auto` 自动跟随；也可用 `uiLanguage: ru` 显式指定俄语界面（插件卡片文案与详情页也已有俄语版） |
 | `tokenEstimate` | `cjk` | `cjk`：CJK 字符按 ~2 字符/token、ASCII 按 4 字符/token；`ascii`：全部 4 字符/token，与宿主口径一致 |
 | `protectedTools` | `['write', 'edit', 'apply_patch']` | 工具保护名单：支持精确名、子串或 glob（如 `mcp__*`），命中后不参与 dedup/剪枝 |
 | `protectedFilePatterns` | `[]` | 文件 glob 保护名单（如 `**/AGENTS.md`、`*.env`）：命中的文件跳过剪枝，并在检查点文件列表中置顶 |
