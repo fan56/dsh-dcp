@@ -51,6 +51,7 @@ window.__ModuleLoader__.load({
       maxItemChars: 200,
       maxSummaryTokens: 2048,
       language: 'en',
+      uiLanguage: 'auto',
       tokenEstimate: 'cjk',
       protectedTools: DEFAULT_PROTECTED_TOOLS,
       protectedFilePatterns: [],
@@ -115,7 +116,7 @@ window.__ModuleLoader__.load({
 
     const ARRAY_KEYS = new Set(['protectedTools', 'protectedFilePatterns'])
     const BOOLEAN_KEYS = new Set(['dedup', 'purgeErrors', 'pruneBeforeCompact', 'notice', 'showInSidebar'])
-    const ENUM_KEYS = new Set(['language', 'tokenEstimate', 'onModelSwitch', 'mode'])
+    const ENUM_KEYS = new Set(['language', 'uiLanguage', 'tokenEstimate', 'onModelSwitch', 'mode'])
     const NUMBER_KEYS = [
       'thresholdRatio',
       'headroomTokens',
@@ -282,6 +283,11 @@ window.__ModuleLoader__.load({
         formLoading: '正在读取配置…',
         toggleOn: '开',
         toggleOff: '关',
+        uiLanguage: '界面语言 (uiLanguage)',
+        uiLanguageHint: '插件界面文字使用的语言。不影响摘要和通知的输出语言。',
+        uiLanguageAuto: '跟随 dsh',
+        langRu: 'Русский (ru)',
+        errUiLanguage: '界面语言取值无效，请选择 auto、zh、en 或 ru。',
       },
       en: {
         panelLabel: 'DCP',
@@ -434,6 +440,11 @@ window.__ModuleLoader__.load({
         formLoading: 'Loading configuration…',
         toggleOn: 'On',
         toggleOff: 'Off',
+        uiLanguage: 'Interface language (uiLanguage)',
+        uiLanguageHint: "Language of this plugin's interface text. Does not affect the output language of summaries and notices.",
+        uiLanguageAuto: 'Auto (follow dsh)',
+        langRu: 'Русский (ru)',
+        errUiLanguage: 'Invalid interface language. Choose auto, zh, en, or ru.',
       },
       ru: {
         panelLabel: 'DCP-сжатие',
@@ -586,6 +597,11 @@ window.__ModuleLoader__.load({
         formLoading: 'Загрузка настроек…',
         toggleOn: 'Вкл.',
         toggleOff: 'Выкл.',
+        uiLanguage: 'Язык интерфейса (uiLanguage)',
+        uiLanguageHint: 'Язык текста интерфейса плагина. Не влияет на язык сводок и уведомлений.',
+        uiLanguageAuto: 'Авто (как в dsh)',
+        langRu: 'Русский (ru)',
+        errUiLanguage: 'Недопустимый язык интерфейса. Выберите auto, zh, en или ru.',
       },
     }
 
@@ -1721,6 +1737,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           ? src.maxSummaryTokens
           : DEFAULTS.maxSummaryTokens,
         language: src.language === 'zh' || src.language === 'en' ? src.language : DEFAULTS.language,
+        uiLanguage: src.uiLanguage === 'auto' || src.uiLanguage === 'zh' || src.uiLanguage === 'en' || src.uiLanguage === 'ru' ? src.uiLanguage : DEFAULTS.uiLanguage,
         tokenEstimate: src.tokenEstimate === 'cjk' || src.tokenEstimate === 'ascii' ? src.tokenEstimate : DEFAULTS.tokenEstimate,
         protectedTools: Array.isArray(src.protectedTools)
           ? src.protectedTools.filter((item) => typeof item === 'string' && item.length > 0)
@@ -1770,6 +1787,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     function validateDraft(draft, numInputs, t) {
       const errors = {}
       const parsed = { ...draft }
+
+      if (parsed.uiLanguage === undefined) parsed.uiLanguage = 'auto'
+      if (parsed.uiLanguage !== 'auto' && parsed.uiLanguage !== 'zh' && parsed.uiLanguage !== 'en' && parsed.uiLanguage !== 'ru') {
+        errors.uiLanguage = t('errUiLanguage')
+      }
 
       const parseNum = (key, opts) => {
         const raw = String(numInputs[key] ?? '').trim()
@@ -2928,6 +2950,12 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           segField('language', 'language', 'languageHint', [
             { value: 'zh', labelKey: 'langZh' },
             { value: 'en', labelKey: 'langEn' },
+          ]),
+          segField('uiLanguage', 'uiLanguage', 'uiLanguageHint', [
+            { value: 'auto', labelKey: 'uiLanguageAuto' },
+            { value: 'zh', labelKey: 'langZh' },
+            { value: 'en', labelKey: 'langEn' },
+            { value: 'ru', labelKey: 'langRu' },
           ]),
           segField('tokenEstimate', 'tokenEstimate', 'tokenEstimateHint', [
             { value: 'cjk', labelKey: 'estimateCjk' },

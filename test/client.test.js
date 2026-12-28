@@ -385,9 +385,24 @@ test('client helpers: normalizeConfig, validateDraft, and diffOps', () => {
   const badResult = validateDraft(def, badNums, tEn)
   assert.ok(badResult.errors.retainRatio)
   assert.ok(badResult.errors.retainRatio.includes('strictly less'))
+
+  // uiLanguage defaults to auto and diffs from/to auto without spurious ops
+  assert.equal(def.uiLanguage, 'auto', 'client default uiLanguage is auto')
+  assert.deepEqual(diffOps({}, def), [])
+  assert.deepEqual(diffOps({}, { ...def, uiLanguage: 'ru' }), [
+    { op: 'set', path: ['uiLanguage'], value: 'ru' },
+  ])
+  assert.deepEqual(diffOps({ uiLanguage: 'ru' }, { ...def, uiLanguage: 'auto' }), [
+    { op: 'set', path: ['uiLanguage'], value: 'auto' },
+  ])
+  assert.deepEqual(diffOps({ uiLanguage: 'auto' }, def), [])
+  const badLang = validateDraft({ ...def, uiLanguage: 'ja' }, numericInputsOf(def), tEn)
+  assert.ok(badLang.errors.uiLanguage, 'invalid uiLanguage draft fails validation')
+  assert.ok(badLang.errors.uiLanguage.includes('Invalid interface language'))
+  assert.equal(validateDraft(def, numericInputsOf(def), tEn).errors.uiLanguage, undefined)
 })
 
-test('DcpConfigPage renders three tabs, all 22 fields without duplicates, and sections in order', () => {
+test('DcpConfigPage renders three tabs, all 23 fields without duplicates, and sections in order', () => {
   const { mod } = loadClientModule()
   const { DcpConfigPage, dictionaries } = mod.__test
   const t = (key) => dictionaries.zh[key] ?? key
@@ -424,7 +439,7 @@ test('DcpConfigPage renders three tabs, all 22 fields without duplicates, and se
   const expectedStrategy = [
     'mode', 'thresholdRatio', 'headroomTokens', 'retainRatio', 'retainTokens', 'roundInterval',
     'onModelSwitch', 'modelSwitchMinTokens', 'pruneBeforeCompact', 'dedup', 'purgeErrors',
-    'purgeErrorTurns', 'language', 'tokenEstimate', 'notice',
+    'purgeErrorTurns', 'language', 'uiLanguage', 'tokenEstimate', 'notice',
   ]
   const expectedProtect = [
     'maxItems', 'maxItemChars', 'maxSummaryTokens', 'protectedTools', 'protectedFilePatterns',
@@ -432,12 +447,12 @@ test('DcpConfigPage renders three tabs, all 22 fields without duplicates, and se
   ]
   const byTab = { status: [], strategy: [], protect: [] }
   for (const row of fieldRows) byTab[row.tab].push(row.key)
-  assert.equal(fieldRows.length, 22)
+  assert.equal(fieldRows.length, 23)
   assert.deepEqual(byTab.status, ['showInSidebar'])
   assert.deepEqual(byTab.strategy, expectedStrategy)
   assert.deepEqual(byTab.protect, expectedProtect)
   const uniqueKeys = new Set(fieldRows.map((row) => row.key))
-  assert.equal(uniqueKeys.size, 22)
+  assert.equal(uniqueKeys.size, 23)
   assert.deepEqual([...uniqueKeys].sort(), ['showInSidebar', ...expectedStrategy, ...expectedProtect].sort())
 
   const panel = mod.__test.DcpSidebarPanel({ ctx: null, t })
@@ -877,6 +892,7 @@ test('i18n ru dictionary mirrors en keys, placeholders, and localized strings', 
   const neutral = new Map([
     ['langZh', 'language endonym "中文 (zh)" is identical in every locale'],
     ['langEn', 'language endonym "English (en)" is identical in every locale'],
+    ['langRu', 'language endonym "Русский (ru)" is identical in every locale'],
     ['coexistCompactOwnerMine', 'plugin brand name "dsh-dcp" is language-neutral'],
     ['coexistCompactMine', '"dsh-dcp" is the owner shown after the fixed "/compact: " prefix'],
   ])
@@ -1886,6 +1902,55 @@ test('mode segmented field toggles the draft, shows labels, and saves without re
   tree = render()
   assert.equal(saveStatusNode(tree).props['data-tone'], 'ok')
   assert.equal(segButton(tree, 'mode', 'manual').props['aria-pressed'], 'true')
+})
+
+test('uiLanguage segmented field renders four options with localized copy and saves only when changed', async () => {
+  const expected = {
+    zh: { title: '界面语言 (uiLanguage)', hint: '插件界面文字使用的语言。不影响摘要和通知的输出语言。', auto: '跟随 dsh' },
+    en: { title: 'Interface language (uiLanguage)', hint: "Language of this plugin's interface text. Does not affect the output language of summaries and notices.", auto: 'Auto (follow dsh)' },
+    ru: { title: 'Язык интерфейса (uiLanguage)', hint: 'Язык текста интерфейса плагина. Не влияет на язык сводок и уведомлений.', auto: 'Авто (как в dsh)' },
+  }
+  for (const locale of ['zh', 'en', 'ru']) {
+    const { render } = mountPage({ connection: null, locale })
+    const tree = render()
+    const row = findOne(tree, (n) => n.props && n.props['data-field-row'] === 'uiLanguage')
+    assert.ok(row, `${locale}: uiLanguage row renders`)
+    assert.ok(textOf(row).includes(expected[locale].title), `${locale}: uiLanguage title`)
+    assert.ok(textOf(row).includes(expected[locale].hint), `${locale}: uiLanguage hint`)
+    const options = findAll(row, (n) => n.type === 'button' && n.props && n.props['data-value'] !== undefined)
+    assert.deepEqual(options.map((n) => n.props['data-value']), ['auto', 'zh', 'en', 'ru'], `${locale}: four options in order`)
+    assert.equal(textOf(segButton(tree, 'uiLanguage', 'auto')), expected[locale].auto, `${locale}: auto label`)
+    assert.equal(textOf(segButton(tree, 'uiLanguage', 'zh')), '中文 (zh)', `${locale}: zh endonym`)
+    assert.equal(textOf(segButton(tree, 'uiLanguage', 'en')), 'English (en)', `${locale}: en endonym`)
+    assert.equal(textOf(segButton(tree, 'uiLanguage', 'ru')), 'Русский (ru)', `${locale}: ru endonym`)
+    assert.equal(segButton(tree, 'uiLanguage', 'auto').props['aria-pressed'], 'true', `${locale}: auto is the default`)
+  }
+
+  const calls = []
+  const { render } = mountPage({
+    connection: null,
+    state: { status: 'ready', value: { thresholdRatio: 0.7, language: 'zh' }, revision: 5, writable: true },
+    mutate: async (ops, revision) => {
+      calls.push({ ops, revision })
+      return true
+    },
+  })
+  let tree = render()
+  assert.equal(segButton(tree, 'uiLanguage', 'auto').props['aria-pressed'], 'true', 'missing config value defaults to auto')
+  assert.equal(byTestId(tree, 'dcp-save').props.disabled, true, 'clean draft disables save')
+  byTestId(tree, 'dcp-save').props.onClick()
+  await flush()
+  assert.equal(calls.length, 0, 'untouched uiLanguage produces no mutate call')
+
+  segButton(tree, 'uiLanguage', 'ru').props.onClick()
+  tree = render()
+  assert.equal(segButton(tree, 'uiLanguage', 'ru').props['aria-pressed'], 'true')
+  assert.equal(segButton(tree, 'uiLanguage', 'auto').props['aria-pressed'], 'false')
+  byTestId(tree, 'dcp-save').props.onClick()
+  await flush()
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].ops, [{ op: 'set', path: ['uiLanguage'], value: 'ru' }])
+  assert.equal(calls[0].revision, 5)
 })
 
 test('status tab renders the structured coexist card for every state including official /compact and hides it when absent', async () => {
