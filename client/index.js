@@ -605,8 +605,38 @@ window.__ModuleLoader__.load({
       },
     }
 
+    const UI_LANGUAGES = ['zh', 'en', 'ru']
     const fallbackT = (key) => key
     const translatorOf = (t) => (typeof t === 'function' ? t : fallbackT)
+
+    /**
+     * Resolve the translator used for this plugin's interface text.
+     * `auto` (and any missing/unrecognized value) returns the host translator
+     * as-is; an explicit language reads our dictionary, falling back to English
+     * and then to the key itself.
+     */
+    function resolveUiTranslator(uiLanguage, hostT) {
+      if (UI_LANGUAGES.includes(uiLanguage)) {
+        const table = dictionaries[uiLanguage]
+        return (key) => {
+          const localized = table[key]
+          if (typeof localized === 'string') return localized
+          const english = dictionaries.en[key]
+          if (typeof english === 'string') return english
+          return key
+        }
+      }
+      return hostT
+    }
+
+    /** Effective interface language from a configForms snapshot; loading/error/invalid fall back to auto. */
+    function uiLanguageOfSnapshot(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return DEFAULTS.uiLanguage
+      if (snapshot.status === 'loading' || snapshot.status === 'error') return DEFAULTS.uiLanguage
+      const value = snapshot.value
+      if (!value || typeof value !== 'object') return DEFAULTS.uiLanguage
+      return UI_LANGUAGES.includes(value.uiLanguage) ? value.uiLanguage : DEFAULTS.uiLanguage
+    }
 
     const CSS = `
 .dsh-dcp-panel,
@@ -2014,6 +2044,55 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       return value.showInSidebar !== false
     }
 
+    /** Subscribe a component to the live `configForms` entry for `dsh-dcp`. */
+    function useConfigSnapshot(ctx, providedForm) {
+      const [lateForm, setLateForm] = useState(() => (providedForm ? undefined : configFormOf(ctx)))
+      const form = providedForm || lateForm
+      const [snapshot, setSnapshot] = useState(() => readFormSnapshot(form))
+
+      useEffect(() => {
+        if (providedForm) {
+          setLateForm(undefined)
+          return undefined
+        }
+        const existing = configFormOf(ctx)
+        if (existing) {
+          setLateForm(existing)
+          setSnapshot(readFormSnapshot(existing))
+          return undefined
+        }
+        if (!ctx || typeof ctx.inject !== 'function') return undefined
+        let active = true
+        const dispose = ctx.inject(['configForms'], (scope) => {
+          if (!active) return
+          const next = configFormOf(scope) || configFormOf(ctx)
+          if (next) {
+            setLateForm(next)
+            setSnapshot(readFormSnapshot(next))
+          }
+        })
+        return () => {
+          active = false
+          if (typeof dispose === 'function') dispose()
+        }
+      }, [ctx, providedForm])
+
+      useEffect(() => {
+        if (!form) {
+          setSnapshot(undefined)
+          return undefined
+        }
+        setSnapshot(readFormSnapshot(form))
+        if (typeof form.subscribe !== 'function') return undefined
+        const unsubscribe = form.subscribe(() => setSnapshot(readFormSnapshot(form)))
+        return () => {
+          if (typeof unsubscribe === 'function') unsubscribe()
+        }
+      }, [form])
+
+      return { form, snapshot }
+    }
+
     /** Three-column field row (info / control / feedback). */
     function buildFieldRow({ fieldKey, label, desc, error, control, labelable, hidden, muted, wide }) {
       const rowProps = {
@@ -2042,7 +2121,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 
     /** Full interactive configuration page rendered in the sidebar panel. */
     function DcpConfigPage({ t, state, mutate, connection, header }) {
-      const tr = translatorOf(t)
+      const tr = resolveUiTranslator(uiLanguageOfSnapshot(state), translatorOf(t))
       const acceptedValue = state && state.value && typeof state.value === 'object' ? state.value : {}
       const stateRevision = state && state.revision !== undefined ? state.revision : undefined
       const writable = state ? state.writable !== false : false
@@ -3110,51 +3189,13 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 
     /** Wrapper that binds a live `configForms` entry when rendered without `props.form`. */
     function LiveConfigHost({ ctx, t, providedForm, header }) {
-      const tr = translatorOf(t)
-      const [lateForm, setLateForm] = useState(() => (providedForm ? undefined : configFormOf(ctx)))
-      const form = providedForm || lateForm
-      const [snapshot, setSnapshot] = useState(() => readFormSnapshot(form))
+      const hostT = translatorOf(t)
+      const { form, snapshot } = useConfigSnapshot(ctx, providedForm)
+      const tr = resolveUiTranslator(uiLanguageOfSnapshot(snapshot), hostT)
       const [loadTimedOut, setLoadTimedOut] = useState(false)
 
       useEffect(() => {
-        if (providedForm) {
-          setLateForm(undefined)
-          return undefined
-        }
-        const existing = configFormOf(ctx)
-        if (existing) {
-          setLateForm(existing)
-          setSnapshot(readFormSnapshot(existing))
-          return undefined
-        }
-        if (!ctx || typeof ctx.inject !== 'function') return undefined
-        let active = true
-        const dispose = ctx.inject(['configForms'], (scope) => {
-          if (!active) return
-          const next = configFormOf(scope) || configFormOf(ctx)
-          if (next) {
-            setLateForm(next)
-            setSnapshot(readFormSnapshot(next))
-          }
-        })
-        return () => {
-          active = false
-          if (typeof dispose === 'function') dispose()
-        }
-      }, [ctx, providedForm])
-
-      useEffect(() => {
         setLoadTimedOut(false)
-        if (!form) {
-          setSnapshot(undefined)
-          return undefined
-        }
-        setSnapshot(readFormSnapshot(form))
-        if (typeof form.subscribe !== 'function') return undefined
-        const unsubscribe = form.subscribe(() => setSnapshot(readFormSnapshot(form)))
-        return () => {
-          if (typeof unsubscribe === 'function') unsubscribe()
-        }
       }, [form])
 
       const hasSnapshot = Boolean(snapshot)
@@ -3224,13 +3265,15 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 
     /** Standalone panel opened from the left sidebar navigation entry. */
     function DcpSidebarPanel({ ctx, t }) {
-      const tr = translatorOf(t)
+      const hostT = translatorOf(t)
+      const { snapshot } = useConfigSnapshot(ctx, undefined)
+      const tr = resolveUiTranslator(uiLanguageOfSnapshot(snapshot), hostT)
       const header = h('header', { className: 'dsh-dcp-panel-head' },
         h('h1', { className: 'dsh-dcp-panel-title' }, tr('panelTitle')),
         h('p', { className: 'dsh-dcp-panel-desc' }, tr('panelDesc')),
       )
       return h('div', { className: 'dsh-dcp-panel', 'data-dcp-sidebar-panel': '' },
-        h(LiveConfigHost, { ctx, t: tr, providedForm: undefined, header }),
+        h(LiveConfigHost, { ctx, t: hostT, providedForm: undefined, header }),
       )
     }
 
@@ -3276,19 +3319,29 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       ctx.effect(() => {
         let active = true
         let sidebarMounted = false
+        let sidebarMountedLang = null
         let disposeSidebar = null
         let attachedForm = null
         let unsubForm = null
         let disposeInject = null
 
-        const mountSidebar = () => {
+        const labelForLang = (lang) => {
+          if (lang === 'zh' || lang === 'en' || lang === 'ru') {
+            const tr = resolveUiTranslator(lang, null)
+            return () => tr('panelLabel')
+          }
+          return () => ctx.locale.bind(NS)('panelLabel')
+        }
+
+        const mountSidebar = (lang) => {
           if (!active || sidebarMounted) return
           sidebarMounted = true
+          sidebarMountedLang = lang
           disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist',
             id: PANEL_ID,
             order: 45,
-            label: () => ctx.locale.bind(NS)('panelLabel'),
+            label: labelForLang(lang),
             locale: NS,
           }, DcpPanelIcon))
         }
@@ -3296,14 +3349,21 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         const unmountSidebar = () => {
           if (!sidebarMounted) return
           sidebarMounted = false
+          sidebarMountedLang = null
           const dispose = disposeSidebar
           disposeSidebar = null
           if (typeof dispose === 'function') dispose()
         }
 
-        const syncSidebar = (visible) => {
-          if (visible) mountSidebar()
-          else unmountSidebar()
+        const syncSidebar = (snapshot) => {
+          if (!active) return
+          if (!shouldShowSidebar(snapshot)) {
+            unmountSidebar()
+            return
+          }
+          const lang = uiLanguageOfSnapshot(snapshot)
+          if (sidebarMounted && sidebarMountedLang !== lang) unmountSidebar()
+          if (!sidebarMounted) mountSidebar(lang)
         }
 
         const attachForm = (form) => {
@@ -3313,11 +3373,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             unsubForm = null
           }
           attachedForm = form
-          syncSidebar(shouldShowSidebar(readFormSnapshot(form)))
+          syncSidebar(readFormSnapshot(form))
           if (typeof form.subscribe === 'function') {
             unsubForm = form.subscribe(() => {
               if (!active) return
-              syncSidebar(shouldShowSidebar(readFormSnapshot(form)))
+              syncSidebar(readFormSnapshot(form))
             })
           }
         }
@@ -3327,7 +3387,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           attachForm(initialForm)
         } else {
           // Fail open while configForms is absent or loading.
-          syncSidebar(true)
+          syncSidebar(undefined)
         }
 
         if (typeof ctx.inject === 'function') {
@@ -3374,6 +3434,8 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         DcpPluginConfig,
         DcpSidebarPanel,
         shouldShowSidebar,
+        resolveUiTranslator,
+        uiLanguageOfSnapshot,
         STATS_RPC_TIMEOUT_MS,
         FORM_LOAD_TIMEOUT_MS,
       },

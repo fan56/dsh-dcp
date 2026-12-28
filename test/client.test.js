@@ -2412,3 +2412,332 @@ test('sidebar.panellist mounts and disposes reactively on showInSidebar while ma
     h.disposeAll()
   }
 })
+
+test('resolveUiTranslator: auto and invalid values defer to host; explicit languages fall back ru→en→key', () => {
+  const { mod } = loadClientModule()
+  const { resolveUiTranslator, uiLanguageOfSnapshot, dictionaries, DEFAULTS } = mod.__test
+  const hostCalls = []
+  const hostT = (key) => {
+    hostCalls.push(key)
+    return `host:${key}`
+  }
+
+  for (const value of ['auto', undefined, null, '', 'fr', 'ZH', 123, {}]) {
+    assert.equal(resolveUiTranslator(value, hostT), hostT, `${String(value)} must return the host translator unchanged`)
+  }
+  assert.equal(DEFAULTS.uiLanguage, 'auto')
+
+  for (const lang of ['zh', 'en', 'ru']) {
+    const tr = resolveUiTranslator(lang, hostT)
+    assert.equal(typeof tr, 'function')
+    assert.equal(tr('panelTitle'), dictionaries[lang].panelTitle)
+    assert.equal(tr('tabStatus'), dictionaries[lang].tabStatus)
+    assert.equal(hostCalls.length, 0, `${lang}: host translator must not be called`)
+  }
+
+  dictionaries.en.__onlyEn = 'English only'
+  dictionaries.ru.__onlyRu = 'Только ru'
+  const trRu = resolveUiTranslator('ru', hostT)
+  assert.equal(trRu('__onlyRu'), 'Только ru')
+  assert.equal(trRu('__onlyEn'), 'English only', 'missing ru key falls back to en')
+  assert.equal(trRu('__missing__'), '__missing__', 'missing everywhere falls back to the key')
+  const trZh = resolveUiTranslator('zh', hostT)
+  assert.equal(trZh('__onlyRu'), '__onlyRu', 'zh missing key falls back to en, never to another explicit language')
+  assert.equal(trZh('__onlyEn'), 'English only')
+
+  assert.equal(uiLanguageOfSnapshot(undefined), 'auto')
+  assert.equal(uiLanguageOfSnapshot({ status: 'loading', value: { uiLanguage: 'ru' } }), 'auto')
+  assert.equal(uiLanguageOfSnapshot({ status: 'error', value: { uiLanguage: 'ru' } }), 'auto')
+  assert.equal(uiLanguageOfSnapshot({ status: 'ready', value: {} }), 'auto')
+  assert.equal(uiLanguageOfSnapshot({ status: 'ready', value: { uiLanguage: 'bogus' } }), 'auto')
+  assert.equal(uiLanguageOfSnapshot({ status: 'ready', value: { uiLanguage: 'ru' } }), 'ru')
+})
+
+test('DcpConfigPage renders interface text from uiLanguage; auto and invalid values use the host translator', () => {
+  for (const lang of ['zh', 'en', 'ru']) {
+    const rt = createTestRuntime()
+    const { mod } = loadClientModule(rt.React)
+    const { DcpConfigPage, dictionaries } = mod.__test
+    const hostCalls = []
+    const hostT = (key) => {
+      hostCalls.push(key)
+      return `host:${key}`
+    }
+    const tree = rt.render(DcpConfigPage, {
+      t: hostT,
+      state: { status: 'ready', value: { uiLanguage: lang, thresholdRatio: 0.7 }, revision: 1, writable: true },
+      mutate: async () => true,
+      connection: null,
+    })
+    assert.equal(hostCalls.length, 0, `${lang}: explicit language must bypass host translator`)
+    const text = textOf(tree)
+    assert.ok(text.includes(dictionaries[lang].tabStatus), `${lang}: tab label`)
+    assert.ok(text.includes(dictionaries[lang].uiLanguage), `${lang}: settings field title`)
+    assert.ok(text.includes(dictionaries[lang].save), `${lang}: save button`)
+    assert.ok(!text.includes('host:tabStatus'), `${lang}: host text must not leak`)
+  }
+
+  for (const value of [{}, { uiLanguage: 'auto' }, { uiLanguage: 'fr' }, { uiLanguage: null }]) {
+    const rt = createTestRuntime()
+    const { mod } = loadClientModule(rt.React)
+    const { DcpConfigPage, dictionaries } = mod.__test
+    const hostCalls = []
+    const hostT = (key) => {
+      hostCalls.push(key)
+      return `host:${key}`
+    }
+    const tree = rt.render(DcpConfigPage, {
+      t: hostT,
+      state: { status: 'ready', value, revision: 1, writable: true },
+      mutate: async () => true,
+      connection: null,
+    })
+    assert.ok(hostCalls.includes('tabStatus'), `${JSON.stringify(value)}: host path must be exercised`)
+    assert.ok(textOf(tree).includes('host:tabStatus'))
+    assert.ok(!textOf(tree).includes(dictionaries.ru.tabStatus), `${JSON.stringify(value)}: no explicit language applied`)
+  }
+})
+
+test('LiveConfigHost and DcpSidebarPanel re-render in place when uiLanguage changes from auto to ru', () => {
+  const hostT = (key) => `host:${key}`
+
+  // Settings page host (embedded or standalone) follows the form snapshot.
+  {
+    const rt = createTestRuntime()
+    const { mod } = loadClientModule(rt.React)
+    const { LiveConfigHost, DcpConfigPage, dictionaries } = mod.__test
+    let snapshot = { status: 'ready', value: { uiLanguage: 'auto', thresholdRatio: 0.7 }, revision: 1, writable: true }
+    const listeners = new Set()
+    const form = {
+      getSnapshot: () => snapshot,
+      subscribe(fn) {
+        listeners.add(fn)
+        return () => { listeners.delete(fn) }
+      },
+      mutate: async () => true,
+    }
+    const ctx = {
+      get(name) {
+        return name === 'configForms' ? { get: (id) => (id === 'dsh-dcp' ? form : undefined) } : undefined
+      },
+    }
+    let tree = rt.render(LiveConfigHost, { ctx, t: hostT, providedForm: form, header: null })
+    assert.equal(tree.type, DcpConfigPage)
+    assert.equal(tree.props.t('tabStatus'), 'host:tabStatus')
+    assert.equal(listeners.size, 1, 'one form subscription')
+
+    snapshot = { status: 'ready', value: { uiLanguage: 'ru', thresholdRatio: 0.7 }, revision: 2, writable: true }
+    for (const fn of [...listeners]) fn()
+    tree = rt.render(LiveConfigHost, { ctx, t: hostT, providedForm: form, header: null })
+    assert.equal(tree.type, DcpConfigPage)
+    assert.equal(tree.props.t('tabStatus'), dictionaries.ru.tabStatus)
+    assert.equal(tree.props.state, snapshot)
+    assert.equal(listeners.size, 1, 'subscription stays attached across language switch')
+
+    const pageRt = createTestRuntime()
+    const { mod: pageMod } = loadClientModule(pageRt.React)
+    const pageTree = pageRt.render(pageMod.__test.DcpConfigPage, tree.props)
+    assert.equal(findAll(pageTree, (n) => n.props && n.props['data-dcp-config-page'] !== undefined).length, 1, 'single page root')
+    assert.ok(textOf(pageTree).includes(dictionaries.ru.tabStatus))
+    assert.ok(!textOf(pageTree).includes('host:tabStatus'))
+  }
+
+  // Sidebar panel header (and its embedded config page host) follows the snapshot.
+  {
+    const rt = createTestRuntime()
+    const { mod } = loadClientModule(rt.React)
+    const { DcpSidebarPanel, LiveConfigHost, dictionaries } = mod.__test
+    let snapshot = { status: 'ready', value: { uiLanguage: 'auto' }, revision: 1, writable: true }
+    const listeners = new Set()
+    const form = {
+      getSnapshot: () => snapshot,
+      subscribe(fn) {
+        listeners.add(fn)
+        return () => { listeners.delete(fn) }
+      },
+    }
+    const ctx = {
+      get(name) {
+        return name === 'configForms' ? { get: (id) => (id === 'dsh-dcp' ? form : undefined) } : undefined
+      },
+    }
+    let tree = rt.render(DcpSidebarPanel, { ctx, t: hostT })
+    assert.equal(findAll(tree, (n) => n.props && n.props['data-dcp-sidebar-panel'] !== undefined).length, 1)
+    let hostEl = findOne(tree, (n) => n.type === LiveConfigHost)
+    assert.ok(hostEl, 'panel renders the live settings host')
+    assert.ok(textOf(hostEl.props.header).includes('host:panelTitle'))
+    assert.ok(textOf(hostEl.props.header).includes('host:panelDesc'))
+
+    snapshot = { status: 'ready', value: { uiLanguage: 'ru' }, revision: 2, writable: true }
+    for (const fn of [...listeners]) fn()
+    tree = rt.render(DcpSidebarPanel, { ctx, t: hostT })
+    assert.equal(findAll(tree, (n) => n.props && n.props['data-dcp-sidebar-panel'] !== undefined).length, 1, 'no duplicate panel root')
+    hostEl = findOne(tree, (n) => n.type === LiveConfigHost)
+    assert.ok(hostEl, 'panel still renders the live settings host')
+    assert.equal(findAll(hostEl.props.header, (n) => n.props && n.props.className === 'dsh-dcp-panel-head').length, 1, 'single header')
+    assert.ok(textOf(hostEl.props.header).includes(dictionaries.ru.panelTitle), 'header handed to the page is Russian')
+    assert.ok(textOf(hostEl.props.header).includes(dictionaries.ru.panelDesc))
+    assert.equal(listeners.size, 1, 'single subscription for the panel host')
+  }
+
+  // Direct page rerender keeps its own state (active tab) in place.
+  {
+    const { render, props, dictionaries } = mountPage({
+      connection: null,
+      state: { status: 'ready', value: { uiLanguage: 'auto', thresholdRatio: 0.7 }, revision: 1, writable: true },
+    })
+    let tree = render()
+    findOne(tree, (n) => n.props && n.props.id === 'dsh-dcp-tab-strategy').props.onClick()
+    tree = render()
+    assert.equal(findOne(tree, (n) => n.props && n.props.id === 'dsh-dcp-tab-strategy').props['aria-selected'], 'true')
+    props.state = { status: 'ready', value: { uiLanguage: 'ru', thresholdRatio: 0.7 }, revision: 2, writable: true }
+    tree = render()
+    assert.equal(findAll(tree, (n) => n.props && n.props['data-dcp-config-page'] !== undefined).length, 1)
+    assert.equal(
+      findOne(tree, (n) => n.props && n.props.id === 'dsh-dcp-tab-strategy').props['aria-selected'],
+      'true',
+      'tab selection survives the language switch',
+    )
+    assert.ok(textOf(tree).includes(dictionaries.ru.tabStrategy))
+  }
+})
+
+test('loading or error configForms snapshots render with the host translator without throwing', () => {
+  const hostCalls = []
+  const hostT = (key) => {
+    hostCalls.push(key)
+    return `host:${key}`
+  }
+
+  {
+    const rt = createTestRuntime()
+    const { mod } = loadClientModule(rt.React)
+    const form = {
+      getSnapshot: () => undefined,
+      subscribe: () => () => {},
+    }
+    const tree = rt.render(mod.__test.LiveConfigHost, { ctx: null, t: hostT, providedForm: form, header: null })
+    assert.ok(findOne(tree, (n) => n.props && n.props['data-dcp-config-loading'] !== undefined))
+    assert.ok(textOf(tree).includes('host:formLoading'))
+    assert.ok(hostCalls.includes('formLoading'))
+  }
+
+  {
+    hostCalls.length = 0
+    const rt = createTestRuntime()
+    const { mod } = loadClientModule(rt.React)
+    const form = {
+      getSnapshot: () => ({ status: 'loading', value: { uiLanguage: 'ru' } }),
+      subscribe: () => () => {},
+    }
+    const tree = rt.render(mod.__test.LiveConfigHost, { ctx: null, t: hostT, providedForm: form, header: null })
+    assert.equal(tree.type, mod.__test.DcpConfigPage)
+    assert.equal(tree.props.t('tabStatus'), 'host:tabStatus', 'loading snapshot falls back to auto')
+  }
+
+  {
+    hostCalls.length = 0
+    const rt = createTestRuntime()
+    const { mod } = loadClientModule(rt.React)
+    const form = {
+      getSnapshot: () => ({ status: 'error', value: { uiLanguage: 'ru' } }),
+      subscribe: () => () => {},
+    }
+    const tree = rt.render(mod.__test.LiveConfigHost, { ctx: null, t: hostT, providedForm: form, header: null })
+    assert.equal(tree.type, mod.__test.DcpConfigPage)
+    assert.equal(tree.props.t('tabStatus'), 'host:tabStatus', 'error snapshot falls back to auto')
+  }
+})
+
+test('sidebar.panellist label follows explicit uiLanguage and updates on change; auto keeps host label', () => {
+  const { mod } = loadClientModule()
+  const { dictionaries } = mod.__test
+  let hostLang = 'zh'
+  let snapshot = { status: 'ready', value: { uiLanguage: 'auto', showInSidebar: true }, revision: 1, writable: true }
+  const listeners = new Set()
+  const form = {
+    getSnapshot: () => snapshot,
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
+    },
+  }
+  const active = new Map()
+  const events = []
+  const disposers = []
+  const ctx = {
+    effect(fn) {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+    },
+    get(name) {
+      return name === 'configForms' ? { get: (id) => (id === 'dsh-dcp' ? form : undefined) } : undefined
+    },
+    inject() { return () => {} },
+    locale: {
+      register: () => () => {},
+      bind: () => (key) => `${hostLang}:${key}`,
+    },
+    slots: {
+      inject(_name, cb) { return cb() },
+      register(opts, component) {
+        const slotKey = `${opts.name}:${opts.key ?? opts.id}`
+        active.set(slotKey, { opts, component })
+        events.push(['mount', slotKey])
+        return () => {
+          active.delete(slotKey)
+          events.push(['dispose', slotKey])
+        }
+      },
+    },
+  }
+  mod.apply(ctx)
+  const sidebarLabel = () => active.get('sidebar.panellist:dsh-dcp').opts.label()
+  const mountCount = (slotKey) => events.filter(([kind, slot]) => kind === 'mount' && slot === slotKey).length
+  const sidebarEvents = () => events.filter(([, slot]) => slot === 'sidebar.panellist:dsh-dcp')
+
+  assert.equal(sidebarLabel(), 'zh:panelLabel', 'auto keeps host locale resolution')
+  assert.equal(mountCount('sidebar.panellist:dsh-dcp'), 1)
+
+  // Host locale changes still flow through the auto label thunk without re-registering.
+  hostLang = 'en'
+  assert.equal(sidebarLabel(), 'en:panelLabel')
+  assert.equal(mountCount('sidebar.panellist:dsh-dcp'), 1)
+
+  const setSnapshot = (next) => {
+    snapshot = next
+    for (const fn of [...listeners]) fn()
+  }
+
+  setSnapshot({ status: 'ready', value: { uiLanguage: 'ru', showInSidebar: true }, revision: 2, writable: true })
+  assert.equal(active.has('sidebar.panellist:dsh-dcp'), true)
+  assert.equal(sidebarLabel(), dictionaries.ru.panelLabel, 'ru label from plugin dictionary')
+  assert.equal(mountCount('sidebar.panellist:dsh-dcp'), 2, 'explicit language switch re-registers the entry')
+  assert.equal(sidebarEvents().at(-2)[0], 'dispose')
+  assert.equal(mountCount('main:dsh-dcp'), 1, 'main panel stays registered')
+  assert.equal(mountCount('plugins.bundle.config:@aiwayds/dsh-dcp'), 1, 'bundle config stays registered')
+
+  // Unrelated snapshot updates with the same language do not churn registrations.
+  const before = events.length
+  setSnapshot({ status: 'ready', value: { uiLanguage: 'ru', showInSidebar: true, thresholdRatio: 0.5 }, revision: 3, writable: true })
+  assert.equal(events.length, before)
+  assert.equal(sidebarLabel(), dictionaries.ru.panelLabel)
+
+  setSnapshot({ status: 'ready', value: { uiLanguage: 'zh', showInSidebar: true }, revision: 4, writable: true })
+  assert.equal(sidebarLabel(), dictionaries.zh.panelLabel)
+  setSnapshot({ status: 'ready', value: { uiLanguage: 'en', showInSidebar: true }, revision: 5, writable: true })
+  assert.equal(sidebarLabel(), dictionaries.en.panelLabel)
+
+  // Invalid values fall back to auto / host resolution.
+  setSnapshot({ status: 'ready', value: { uiLanguage: 'fr', showInSidebar: true }, revision: 6, writable: true })
+  assert.equal(sidebarLabel(), 'en:panelLabel')
+
+  // Hidden while the language changes; re-shown with the new language applied.
+  setSnapshot({ status: 'ready', value: { uiLanguage: 'ru', showInSidebar: false }, revision: 7, writable: true })
+  assert.equal(active.has('sidebar.panellist:dsh-dcp'), false)
+  setSnapshot({ status: 'ready', value: { uiLanguage: 'en', showInSidebar: true }, revision: 8, writable: true })
+  assert.equal(sidebarLabel(), dictionaries.en.panelLabel)
+
+  for (const dispose of disposers) dispose()
+  assert.equal(active.has('sidebar.panellist:dsh-dcp'), false)
+})
