@@ -6,7 +6,7 @@
   **Deterministic context-compaction backend for dsh (DeepSeek Harness): compaction without an LLM call, reproducible output, verbatim Chinese — works out of the box.**
 
   [![npm](https://img.shields.io/npm/v/@aiwayds/dsh-dcp.svg?label=npm)](https://www.npmjs.com/package/@aiwayds/dsh-dcp)
-  [![requires dsh](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1-2A7BFF.svg)](https://github.com/deepseek-ai/deepseek-harness)
+  [![requires dsh](https://img.shields.io/badge/dsh-%3E%3D0.4.0--rc.1-2A7BFF.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
   [简体中文](README.md) · **English**
 </div>
@@ -63,7 +63,7 @@ It borrows the dedup / error-purge / `/dcp` / technical-summary ideas from [open
 
 ## Install
 
-Requires **dsh >= 0.3.0-rc.1** (peer range `>=0.3.0-rc.1 <0.4.0`). Pick one path:
+Requires **dsh >= 0.4.0-rc.1** (peer range `>=0.4.0-rc.1 <0.5.0`). Pick one path:
 
 **Bundle path (recommended)** — the mount happens automatically with `dsh plugin add`:
 

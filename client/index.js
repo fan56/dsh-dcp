@@ -51,6 +51,7 @@ window.__ModuleLoader__.load({
       maxItemChars: 200,
       maxSummaryTokens: 2048,
       language: 'en',
+      uiLanguage: 'auto',
       tokenEstimate: 'cjk',
       protectedTools: DEFAULT_PROTECTED_TOOLS,
       protectedFilePatterns: [],
@@ -115,7 +116,7 @@ window.__ModuleLoader__.load({
 
     const ARRAY_KEYS = new Set(['protectedTools', 'protectedFilePatterns'])
     const BOOLEAN_KEYS = new Set(['dedup', 'purgeErrors', 'pruneBeforeCompact', 'notice', 'showInSidebar'])
-    const ENUM_KEYS = new Set(['language', 'tokenEstimate', 'onModelSwitch', 'mode'])
+    const ENUM_KEYS = new Set(['language', 'uiLanguage', 'tokenEstimate', 'onModelSwitch', 'mode'])
     const NUMBER_KEYS = [
       'thresholdRatio',
       'headroomTokens',
@@ -282,6 +283,11 @@ window.__ModuleLoader__.load({
         formLoading: '正在读取配置…',
         toggleOn: '开',
         toggleOff: '关',
+        uiLanguage: '界面语言 (uiLanguage)',
+        uiLanguageHint: '插件界面文字使用的语言。不影响摘要和通知的输出语言。',
+        uiLanguageAuto: '跟随 dsh',
+        langRu: 'Русский (ru)',
+        errUiLanguage: '界面语言取值无效，请选择 auto、zh、en 或 ru。',
       },
       en: {
         panelLabel: 'DCP',
@@ -434,11 +440,207 @@ window.__ModuleLoader__.load({
         formLoading: 'Loading configuration…',
         toggleOn: 'On',
         toggleOff: 'Off',
+        uiLanguage: 'Interface language (uiLanguage)',
+        uiLanguageHint: "Language of this plugin's interface text. Does not affect the output language of summaries and notices.",
+        uiLanguageAuto: 'Auto (follow dsh)',
+        langRu: 'Русский (ru)',
+        errUiLanguage: 'Invalid interface language. Choose auto, zh, en, or ru.',
+      },
+      ru: {
+        panelLabel: 'DCP-сжатие',
+        panelTitle: 'Сжатие контекста dsh-dcp',
+        panelDesc: 'Детерминированное сжатие без вызова LLM и очистка лишних данных; сохранённые изменения действуют сразу, без перезапуска.',
+        showInSidebar: 'Показывать в левой панели',
+        showInSidebarHint: 'Показывать пункт «DCP-сжатие» в левой панели. Если скрыть, dsh-dcp по-прежнему можно настроить на вкладке «Настройки» в карточке плагина.',
+        statsTitle: 'Статистика',
+        statsRefresh: 'Обновить',
+        statsRefreshing: 'Обновление…',
+        statsUnavailable: 'В этом окружении интерфейс статистики недоступен (настройки всё равно можно сохранять).',
+        statsCompactions: 'Сжатий',
+        statsShadowed: 'Сжато токенов истории',
+        statsPruned: 'Очищено инструментов / токенов',
+        statsSessions: 'Активные сеансы',
+        statsLastAt: 'Последнее действие',
+        statsNever: 'Пока нет записей',
+        presetsTitle: 'Быстрые пресеты',
+        presetRecommended: 'Рекомендуемый',
+        presetRecommendedHint: 'Порог 70% · 50 раундов · очистка включена',
+        presetAggressive: 'Агрессивная экономия',
+        presetAggressiveHint: 'Порог 55% · 25 раундов · авто при смене модели',
+        presetConservative: 'Осторожный',
+        presetConservativeHint: 'Порог 85% · без сжатия по раундам · больше деталей',
+        sectionTriggers: 'Срабатывания',
+        sectionTriggersDesc: 'Порог заполнения, сохраняемый хвост, интервал в раундах и поведение при смене модели.',
+        mode: 'Режим автосжатия (mode)',
+        modeHint: 'manual отключает все автоматические срабатывания и оставляет только ручную команду /dcp compact; /compact не затрагивается.',
+        modeAuto: 'Авто (auto)',
+        modeManual: 'Ручной (manual)',
+        modeManualNotice: 'Включён ручной режим (manual): срабатывания по порогу, по числу раундов и при смене модели приостановлены — выполняется только ручная команда /dcp compact. Настройки сохраняемого хвоста ниже по-прежнему действуют при ручном сжатии.',
+        coexistTitle: 'Работа и сосуществование',
+        coexistAutoLabel: 'Автосжатие',
+        coexistAutoBadgeOn: 'Авто: вкл.',
+        coexistAutoBadgePaused: 'Автосжатие: пауза',
+        coexistAutoBadgeOff: 'Авто: выкл.',
+        coexistAutoOn: 'авто: вкл.',
+        coexistAutoPausedEngine: 'автосжатие: пауза (работает другой механизм сжатия)',
+        coexistAutoPausedUnreadable: 'автосжатие: пауза (состояние другого механизма сжатия недоступно)',
+        coexistAutoOff: 'авто: выкл.',
+        coexistAutoOffManual: 'автосжатие: выкл. (ручной режим, только /dcp compact)',
+        coexistAutoOffConfig: 'автосжатие: выкл. (автосжатие отключено в настройках)',
+        coexistGoStrategy: 'Перейти к правилам срабатывания',
+        coexistCompactLabel: 'Обработчик /compact',
+        coexistCompactOfficial: 'Штатный механизм (compaction-basic)',
+        coexistCompactOwnerMine: 'dsh-dcp',
+        coexistCompactOwnerOther: 'Другой механизм сжатия',
+        coexistCompactOwnerNone: 'Недоступно (в корневой области нет механизма сжатия)',
+        coexistUnknown: 'Неизвестно',
+        coexistOfficialAutoLabel: 'Автосжатие штатного механизма',
+        coexistOfficialAutoOn: 'Включено',
+        coexistOfficialAutoOff: 'Выключено',
+        coexistOfficialAutoAbsent: 'Не загружено',
+        coexistMountLabel: 'Способ подключения',
+        coexistMountIsolated: 'Изолированно (работает вместе со штатным механизмом)',
+        coexistMountReplacement: 'С заменой (занимает штатный слот)',
+        coexistMountRoot: 'В корневой области',
+        coexistCompactMine: '/compact: dsh-dcp',
+        coexistCompactOther: '/compact: другой механизм сжатия',
+        coexistCompactNone: '/compact: недоступно (в корневой области нет механизма сжатия)',
+        thresholdRatio: 'Порог заполнения (thresholdRatio)',
+        thresholdRatioHint: 'Доля окна контекста, при которой запускается сжатие (0.05 – 1.0). Для текста на CJK хорошо подходит 0.7.',
+        headroomTokens: 'Запас до порога (headroomTokens)',
+        headroomTokensHint: 'Дополнительный запас, вычитаемый из размера окна (целое неотрицательное число). Для небольших окон его можно уменьшить.',
+        retainRatio: 'Доля сохраняемого хвоста (retainRatio)',
+        retainRatioHint: 'Доля последних сообщений, сохраняемых без изменений (0 – 0.95). Должна быть меньше thresholdRatio.',
+        retainTokens: 'Фиксированный хвост в токенах (retainTokens)',
+        retainTokensHint: 'Оставьте пустым, чтобы использовать retainRatio; целое неотрицательное число задаёт фиксированное число токенов в хвосте.',
+        retainTokensPlaceholder: 'Не задано (используется retainRatio)',
+        roundInterval: 'Интервал сжатия по раундам (roundInterval)',
+        roundIntervalHint: 'Автоматически сжимать каждые N сообщений ассистента на следующей паузе; 0 отключает.',
+        onModelSwitch: 'Поведение при смене модели (onModelSwitch)',
+        onModelSwitchHint: 'При смене provider/model: показать напоминание, выполнить автосжатие или ничего не делать.',
+        switchNotice: 'Напомнить',
+        switchAuto: 'Автосжатие',
+        switchOff: 'Выкл.',
+        modelSwitchMinTokens: 'Минимум токенов для смены модели (modelSwitchMinTokens)',
+        modelSwitchMinTokensHint: 'Не учитывать смену модели, если контекст меньше этого числа токенов; 0 отключает проверку.',
+        sectionPruning: 'Очистка и сводка',
+        sectionPruningDesc: 'Дедупликация без вызова LLM и удаление устаревших ошибок; очистка перед сжатием часто позволяет обойтись без полной сводки.',
+        pruneBeforeCompact: 'Сначала очистка, затем сжатие (pruneBeforeCompact)',
+        pruneBeforeCompactHint: 'При заполнении или переполнении сначала очистить повторяющиеся и устаревшие результаты с ошибками; если нагрузка упала ниже порога, сводка не нужна.',
+        dedup: 'Дедупликация вызовов инструментов (dedup)',
+        dedupHint: 'Старые одинаковые вызовы инструментов (по канонической подписи JSON) очищаются или объединяются, остаётся только последний результат.',
+        purgeErrors: 'Очищать устаревшие ошибки (purgeErrors)',
+        purgeErrorsHint: 'Сохранять ключевую строку ошибки, укорачивая длинные устаревшие описания ошибок инструментов.',
+        purgeErrorTurns: 'Сколько раундов хранить ошибки (purgeErrorTurns)',
+        purgeErrorTurnsHint: 'Не очищать вывод с ошибкой раньше чем через N раундов ассистента (0 — сразу).',
+        language: 'Язык сводок (language)',
+        languageHint: 'zh дополнительно включает китайские ключевые слова ошибок и распознавание списков «待办：».',
+        langZh: '中文 (zh)',
+        langEn: 'English (en)',
+        tokenEstimate: 'Оценка токенов (tokenEstimate)',
+        tokenEstimateHint: 'cjk оценивает китайские, японские и корейские символы примерно в 2 символа на токен; ascii совпадает с оценкой хоста 4 символа на токен.',
+        estimateCjk: 'С учётом CJK',
+        estimateAscii: 'ASCII (4 симв./токен)',
+        notice: 'Добавлять строку уведомления (notice)',
+        noticeHint: 'Добавлять в диалог свёрнутую строку уведомления после каждого сжатия или очистки (примерно 15–25 токенов каждый раз).',
+        sectionDensity: 'Объём и защита',
+        sectionDensityDesc: 'Ограничения размера контрольной точки и защита изменяющих инструментов и важных файлов от дедупликации и очистки.',
+        maxItems: 'Максимум пунктов в разделе (maxItems)',
+        maxItemsHint: 'Целое положительное число (по умолчанию 10).',
+        maxItemChars: 'Максимум символов в пункте (maxItemChars)',
+        maxItemCharsHint: 'Целое положительное число (по умолчанию 200).',
+        maxSummaryTokens: 'Бюджет токенов сводки (maxSummaryTokens)',
+        maxSummaryTokensHint: 'Целое положительное число (по умолчанию 2048).',
+        protectedTools: 'Защищённые инструменты (protectedTools)',
+        protectedToolsHint: 'Точные имена, подстроки или шаблоны glob (например, mcp__*). Пустой список ничего не защищает.',
+        protectedToolsPlaceholder: 'Введите имя инструмента или glob (например, mcp__*) и нажмите Enter',
+        protectedFilePatterns: 'Защищённые шаблоны файлов (protectedFilePatterns)',
+        protectedFilePatternsHint: 'Файлы, подходящие под шаблон, не очищаются и показываются первыми в контрольных точках (например, **/AGENTS.md, *.env).',
+        protectedFilePlaceholder: 'Введите шаблон glob (например, **/AGENTS.md) и нажмите Enter',
+        addTag: 'Добавить',
+        restoreDefaultTools: 'Вернуть по умолчанию',
+        emptyTags: '(пусто)',
+        removeTag: 'Удалить {tag}',
+        sectionAdvanced: 'Расширенные повторы',
+        sectionAdvancedDesc: 'Лимит повторов при переполнении, унаследованный от compaction-basic.',
+        maxOverflowRetries: 'Повторы при переполнении (maxOverflowRetries)',
+        save: 'Сохранить настройки',
+        saving: 'Сохранение…',
+        discard: 'Сбросить правки',
+        resetDefaults: 'Сбросить настройки',
+        saved: 'Сохранено — изменения действуют сразу, без перезапуска.',
+        saveFailed: 'Не удалось сохранить. Проверьте права на запись или повторите попытку позже.',
+        readOnly: 'В этом хосте настройки доступны только для чтения.',
+        unavailable: 'Этот хост не предоставляет редактируемую форму настроек dsh-dcp.',
+        dirtyHint: 'Несохранённых изменений: {count}',
+        cleanHint: 'Все изменения сохранены. Правки применяются сразу.',
+        errRatioThreshold: 'thresholdRatio должен быть в диапазоне от 0.05 до 1.',
+        errRatioRetain: 'retainRatio должен быть в диапазоне от 0 до 0.95.',
+        errRetainGteThreshold: 'retainRatio ({retain}) должен быть строго меньше thresholdRatio ({threshold}).',
+        errNonNegInt: 'Введите 0 или целое положительное число.',
+        errPosInt: 'Введите целое число больше 0.',
+        errFixValidation: 'Сначала исправьте выделенные красным ошибки в настройках.',
+        tabStatus: 'Статус',
+        tabStrategy: 'Стратегия сжатия',
+        tabProtect: 'Защита и дополнительные настройки',
+        statsLoading: 'Загрузка…',
+        statsLoadFailed: 'Не удалось прочитать статус: {msg}',
+        statsStaleNotice: 'Не удалось обновить данные. Показаны результаты последнего успешного чтения.',
+        statsLoadFailedHint: 'Проверьте подключение и повторите попытку.',
+        statsUnknownError: 'Неизвестная ошибка',
+        statsRetry: 'Повторить',
+        statsReload: 'Перечитать',
+        statsEmptyTitle: 'Данных пока нет',
+        statsEmptyDesc: 'Пока нет состояния для отображения. Попробуйте перечитать данные или проверить подключение.',
+        statsSessionsEmpty: 'Нет активных сеансов',
+        statsSessionsOverflow: 'Ещё не показано сеансов: {count}',
+        formLoading: 'Загрузка настроек…',
+        toggleOn: 'Вкл.',
+        toggleOff: 'Выкл.',
+        uiLanguage: 'Язык интерфейса (uiLanguage)',
+        uiLanguageHint: 'Язык текста интерфейса плагина. Не влияет на язык сводок и уведомлений.',
+        uiLanguageAuto: 'Авто (как в dsh)',
+        langRu: 'Русский (ru)',
+        errUiLanguage: 'Недопустимый язык интерфейса. Выберите auto, zh, en или ru.',
       },
     }
 
+    const UI_LANGUAGES = ['zh', 'en', 'ru']
     const fallbackT = (key) => key
     const translatorOf = (t) => (typeof t === 'function' ? t : fallbackT)
+
+    // One translator per explicit language, built once so repeated resolves keep the same reference.
+    const uiTranslators = {}
+    for (const lang of UI_LANGUAGES) {
+      const table = dictionaries[lang]
+      uiTranslators[lang] = (key) => {
+        const localized = table[key]
+        if (typeof localized === 'string') return localized
+        const english = dictionaries.en[key]
+        if (typeof english === 'string') return english
+        return key
+      }
+    }
+
+    /**
+     * Resolve the translator used for this plugin's interface text.
+     * `auto` (and any missing/unrecognized value) returns the host translator
+     * as-is; an explicit language reads our dictionary, falling back to English
+     * and then to the key itself.
+     */
+    function resolveUiTranslator(uiLanguage, hostT) {
+      if (UI_LANGUAGES.includes(uiLanguage)) return uiTranslators[uiLanguage]
+      return hostT
+    }
+
+    /** Effective interface language from a configForms snapshot; loading/error/invalid fall back to auto. */
+    function uiLanguageOfSnapshot(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return DEFAULTS.uiLanguage
+      if (snapshot.status === 'loading' || snapshot.status === 'error') return DEFAULTS.uiLanguage
+      const value = snapshot.value
+      if (!value || typeof value !== 'object') return DEFAULTS.uiLanguage
+      return UI_LANGUAGES.includes(value.uiLanguage) ? value.uiLanguage : DEFAULTS.uiLanguage
+    }
 
     const CSS = `
 .dsh-dcp-panel,
@@ -1569,6 +1771,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           ? src.maxSummaryTokens
           : DEFAULTS.maxSummaryTokens,
         language: src.language === 'zh' || src.language === 'en' ? src.language : DEFAULTS.language,
+        uiLanguage: src.uiLanguage === 'auto' || src.uiLanguage === 'zh' || src.uiLanguage === 'en' || src.uiLanguage === 'ru' ? src.uiLanguage : DEFAULTS.uiLanguage,
         tokenEstimate: src.tokenEstimate === 'cjk' || src.tokenEstimate === 'ascii' ? src.tokenEstimate : DEFAULTS.tokenEstimate,
         protectedTools: Array.isArray(src.protectedTools)
           ? src.protectedTools.filter((item) => typeof item === 'string' && item.length > 0)
@@ -1618,6 +1821,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     function validateDraft(draft, numInputs, t) {
       const errors = {}
       const parsed = { ...draft }
+
+      if (parsed.uiLanguage === undefined) parsed.uiLanguage = 'auto'
+      if (parsed.uiLanguage !== 'auto' && parsed.uiLanguage !== 'zh' && parsed.uiLanguage !== 'en' && parsed.uiLanguage !== 'ru') {
+        errors.uiLanguage = t('errUiLanguage')
+      }
 
       const parseNum = (key, opts) => {
         const raw = String(numInputs[key] ?? '').trim()
@@ -1840,6 +2048,63 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       return value.showInSidebar !== false
     }
 
+    /**
+     * Subscribe a component to the live `configForms` entry for `dsh-dcp`.
+     * When `live` (`{ form, snapshot }`) is passed, the caller already owns the
+     * subscription and this hook reuses it instead of attaching another one.
+     */
+    function useConfigSnapshot(ctx, providedForm, live) {
+      const reuse = Boolean(live)
+      const [lateForm, setLateForm] = useState(() => (providedForm || reuse ? undefined : configFormOf(ctx)))
+      const form = reuse ? live.form : (providedForm || lateForm)
+      const [snapshot, setSnapshot] = useState(() => (reuse ? live.snapshot : readFormSnapshot(form)))
+
+      useEffect(() => {
+        if (reuse) return undefined
+        if (providedForm) {
+          setLateForm(undefined)
+          return undefined
+        }
+        const existing = configFormOf(ctx)
+        if (existing) {
+          setLateForm(existing)
+          setSnapshot(readFormSnapshot(existing))
+          return undefined
+        }
+        if (!ctx || typeof ctx.inject !== 'function') return undefined
+        let active = true
+        const dispose = ctx.inject(['configForms'], (scope) => {
+          if (!active) return
+          const next = configFormOf(scope) || configFormOf(ctx)
+          if (next) {
+            setLateForm(next)
+            setSnapshot(readFormSnapshot(next))
+          }
+        })
+        return () => {
+          active = false
+          if (typeof dispose === 'function') dispose()
+        }
+      }, [ctx, providedForm, reuse])
+
+      useEffect(() => {
+        if (reuse) return undefined
+        if (!form) {
+          setSnapshot(undefined)
+          return undefined
+        }
+        setSnapshot(readFormSnapshot(form))
+        if (typeof form.subscribe !== 'function') return undefined
+        const unsubscribe = form.subscribe(() => setSnapshot(readFormSnapshot(form)))
+        return () => {
+          if (typeof unsubscribe === 'function') unsubscribe()
+        }
+      }, [form, reuse])
+
+      if (reuse) return { form: live.form, snapshot: live.snapshot }
+      return { form, snapshot }
+    }
+
     /** Three-column field row (info / control / feedback). */
     function buildFieldRow({ fieldKey, label, desc, error, control, labelable, hidden, muted, wide }) {
       const rowProps = {
@@ -1868,7 +2133,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 
     /** Full interactive configuration page rendered in the sidebar panel. */
     function DcpConfigPage({ t, state, mutate, connection, header }) {
-      const tr = translatorOf(t)
+      const tr = resolveUiTranslator(uiLanguageOfSnapshot(state), translatorOf(t))
       const acceptedValue = state && state.value && typeof state.value === 'object' ? state.value : {}
       const stateRevision = state && state.revision !== undefined ? state.revision : undefined
       const writable = state ? state.writable !== false : false
@@ -2777,6 +3042,12 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             { value: 'zh', labelKey: 'langZh' },
             { value: 'en', labelKey: 'langEn' },
           ]),
+          segField('uiLanguage', 'uiLanguage', 'uiLanguageHint', [
+            { value: 'auto', labelKey: 'uiLanguageAuto' },
+            { value: 'zh', labelKey: 'langZh' },
+            { value: 'en', labelKey: 'langEn' },
+            { value: 'ru', labelKey: 'langRu' },
+          ]),
           segField('tokenEstimate', 'tokenEstimate', 'tokenEstimateHint', [
             { value: 'cjk', labelKey: 'estimateCjk' },
             { value: 'ascii', labelKey: 'estimateAscii' },
@@ -2929,52 +3200,14 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     }
 
     /** Wrapper that binds a live `configForms` entry when rendered without `props.form`. */
-    function LiveConfigHost({ ctx, t, providedForm, header }) {
-      const tr = translatorOf(t)
-      const [lateForm, setLateForm] = useState(() => (providedForm ? undefined : configFormOf(ctx)))
-      const form = providedForm || lateForm
-      const [snapshot, setSnapshot] = useState(() => readFormSnapshot(form))
+    function LiveConfigHost({ ctx, t, providedForm, live, header }) {
+      const hostT = translatorOf(t)
+      const { form, snapshot } = useConfigSnapshot(ctx, providedForm, live)
+      const tr = resolveUiTranslator(uiLanguageOfSnapshot(snapshot), hostT)
       const [loadTimedOut, setLoadTimedOut] = useState(false)
 
       useEffect(() => {
-        if (providedForm) {
-          setLateForm(undefined)
-          return undefined
-        }
-        const existing = configFormOf(ctx)
-        if (existing) {
-          setLateForm(existing)
-          setSnapshot(readFormSnapshot(existing))
-          return undefined
-        }
-        if (!ctx || typeof ctx.inject !== 'function') return undefined
-        let active = true
-        const dispose = ctx.inject(['configForms'], (scope) => {
-          if (!active) return
-          const next = configFormOf(scope) || configFormOf(ctx)
-          if (next) {
-            setLateForm(next)
-            setSnapshot(readFormSnapshot(next))
-          }
-        })
-        return () => {
-          active = false
-          if (typeof dispose === 'function') dispose()
-        }
-      }, [ctx, providedForm])
-
-      useEffect(() => {
         setLoadTimedOut(false)
-        if (!form) {
-          setSnapshot(undefined)
-          return undefined
-        }
-        setSnapshot(readFormSnapshot(form))
-        if (typeof form.subscribe !== 'function') return undefined
-        const unsubscribe = form.subscribe(() => setSnapshot(readFormSnapshot(form)))
-        return () => {
-          if (typeof unsubscribe === 'function') unsubscribe()
-        }
       }, [form])
 
       const hasSnapshot = Boolean(snapshot)
@@ -3044,13 +3277,15 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
 
     /** Standalone panel opened from the left sidebar navigation entry. */
     function DcpSidebarPanel({ ctx, t }) {
-      const tr = translatorOf(t)
+      const hostT = translatorOf(t)
+      const live = useConfigSnapshot(ctx, undefined)
+      const tr = resolveUiTranslator(uiLanguageOfSnapshot(live.snapshot), hostT)
       const header = h('header', { className: 'dsh-dcp-panel-head' },
         h('h1', { className: 'dsh-dcp-panel-title' }, tr('panelTitle')),
         h('p', { className: 'dsh-dcp-panel-desc' }, tr('panelDesc')),
       )
       return h('div', { className: 'dsh-dcp-panel', 'data-dcp-sidebar-panel': '' },
-        h(LiveConfigHost, { ctx, t: tr, providedForm: undefined, header }),
+        h(LiveConfigHost, { ctx, t: hostT, providedForm: live.form, live, header }),
       )
     }
 
@@ -3096,19 +3331,29 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       ctx.effect(() => {
         let active = true
         let sidebarMounted = false
+        let sidebarMountedLang = null
         let disposeSidebar = null
         let attachedForm = null
         let unsubForm = null
         let disposeInject = null
 
-        const mountSidebar = () => {
+        const labelForLang = (lang) => {
+          if (lang === 'zh' || lang === 'en' || lang === 'ru') {
+            const tr = resolveUiTranslator(lang, null)
+            return () => tr('panelLabel')
+          }
+          return () => ctx.locale.bind(NS)('panelLabel')
+        }
+
+        const mountSidebar = (lang) => {
           if (!active || sidebarMounted) return
           sidebarMounted = true
+          sidebarMountedLang = lang
           disposeSidebar = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist',
             id: PANEL_ID,
             order: 45,
-            label: () => ctx.locale.bind(NS)('panelLabel'),
+            label: labelForLang(lang),
             locale: NS,
           }, DcpPanelIcon))
         }
@@ -3116,14 +3361,21 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         const unmountSidebar = () => {
           if (!sidebarMounted) return
           sidebarMounted = false
+          sidebarMountedLang = null
           const dispose = disposeSidebar
           disposeSidebar = null
           if (typeof dispose === 'function') dispose()
         }
 
-        const syncSidebar = (visible) => {
-          if (visible) mountSidebar()
-          else unmountSidebar()
+        const syncSidebar = (snapshot) => {
+          if (!active) return
+          if (!shouldShowSidebar(snapshot)) {
+            unmountSidebar()
+            return
+          }
+          const lang = uiLanguageOfSnapshot(snapshot)
+          if (sidebarMounted && sidebarMountedLang !== lang) unmountSidebar()
+          if (!sidebarMounted) mountSidebar(lang)
         }
 
         const attachForm = (form) => {
@@ -3133,11 +3385,11 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
             unsubForm = null
           }
           attachedForm = form
-          syncSidebar(shouldShowSidebar(readFormSnapshot(form)))
+          syncSidebar(readFormSnapshot(form))
           if (typeof form.subscribe === 'function') {
             unsubForm = form.subscribe(() => {
               if (!active) return
-              syncSidebar(shouldShowSidebar(readFormSnapshot(form)))
+              syncSidebar(readFormSnapshot(form))
             })
           }
         }
@@ -3147,7 +3399,7 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           attachForm(initialForm)
         } else {
           // Fail open while configForms is absent or loading.
-          syncSidebar(true)
+          syncSidebar(undefined)
         }
 
         if (typeof ctx.inject === 'function') {
@@ -3194,6 +3446,8 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         DcpPluginConfig,
         DcpSidebarPanel,
         shouldShowSidebar,
+        resolveUiTranslator,
+        uiLanguageOfSnapshot,
         STATS_RPC_TIMEOUT_MS,
         FORM_LOAD_TIMEOUT_MS,
       },

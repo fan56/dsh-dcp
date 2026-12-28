@@ -40,7 +40,7 @@ Sections match the stock compaction-basic checkpoint format, so later stock comp
 
 ## Install
 
-Requires dsh >= 0.3.0-rc.1 (peer range `>=0.3.0-rc.1 <0.4.0`).
+Requires dsh >= 0.4.0-rc.1 (peer range `>=0.4.0-rc.1 <0.5.0`).
 
 Bundle path (recommended) — the mount happens automatically:
 

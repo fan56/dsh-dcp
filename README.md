@@ -6,7 +6,7 @@
   **dsh（DeepSeek Harness）的确定性上下文压缩后端：压缩不调 LLM、输出可复现、中文逐字保留，开箱即用。**
 
   [![npm](https://img.shields.io/npm/v/@aiwayds/dsh-dcp.svg?label=npm)](https://www.npmjs.com/package/@aiwayds/dsh-dcp)
-  [![requires dsh](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1-2A7BFF.svg)](https://github.com/deepseek-ai/deepseek-harness)
+  [![requires dsh](https://img.shields.io/badge/dsh-%3E%3D0.4.0--rc.1-2A7BFF.svg)](https://github.com/deepseek-ai/deepseek-harness)
 
   **简体中文** · [English](README.en.md)
 </div>
@@ -63,7 +63,7 @@
 
 ## 安装
 
-要求 **dsh >= 0.3.0-rc.1**（peer 范围 `>=0.3.0-rc.1 <0.4.0`）。挑一条路径：
+要求 **dsh >= 0.4.0-rc.1**（peer 范围 `>=0.4.0-rc.1 <0.5.0`）。挑一条路径：
 
 **Bundle 方式（推荐）**——挂载随 `dsh plugin add` 自动完成：
 

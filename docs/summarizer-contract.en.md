@@ -37,7 +37,7 @@ const text = summary[0].text
 | `protectedTools` | `['write', 'edit', 'apply_patch']` | Protected tool list |
 | `protectedFilePatterns` | `[]` | Protected file glob list |
 
-- Other known dsh-dcp config keys (`pruneBeforeCompact`, `purgeErrorTurns`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`) are still validated by the rules shared with the plugin config when present, but the summarizer does not read their values.
+- Other known dsh-dcp config keys (`pruneBeforeCompact`, `purgeErrorTurns`, `roundInterval`, `notice`, `onModelSwitch`, `modelSwitchMinTokens`, `uiLanguage`) are still validated by the rules shared with the plugin config when present, but the summarizer does not read their values.
 - Unknown keys are ignored: neither validated nor copied into the resolved config.
 - `estimateMessageLike`: optional token estimator, see below.
 

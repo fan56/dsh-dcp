@@ -8,6 +8,12 @@ All notable changes to dsh-dcp are documented here. The format follows
 ### Changed
 - Switch license from Apache-2.0 to Apache 2.0-NC (source-available, No Claude exclusion; see LICENSE).
 
+## [0.23.0] - 2026-12-29
+
+### Added
+- **Russian interface language (`client/index.js`, `locale/ru.json`, `detail/DETAIL.ru.md`)** — Russian copy for the sidebar panel, settings page and sidebar label (`client/index.js`), plus the plugin card copy (`locale/ru.json`) and detail page (`detail/DETAIL.ru.md`). Follows the dsh language automatically when it is set to Русский; `uiLanguage: ru` also forces it. Russian copy contributed by external contributor @VallCrouge in #25, with a few wording adjustments after review.
+- **`uiLanguage` option (`auto` / `zh` / `en` / `ru`, default `auto`)** — a segmented interface-language control on the Settings tab (Compaction strategy page, right after the Language control) and the same key in the config file; it cannot be changed with `/dcp set`. `auto` follows the dsh language, an explicit value overrides this plugin's own panel only; it does not affect `language`, which stays the output language for summaries and notices.
+
 ## [0.20.1] - 2026-12-25
 
 ### Changed

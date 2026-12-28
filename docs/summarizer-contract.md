@@ -37,7 +37,7 @@ const text = summary[0].text
 | `protectedTools` | `['write', 'edit', 'apply_patch']` | 受保护工具名单 |
 | `protectedFilePatterns` | `[]` | 受保护文件 glob 名单 |
 
-- 其他已知 dsh-dcp 配置键（`pruneBeforeCompact`、`purgeErrorTurns`、`roundInterval`、`notice`、`onModelSwitch`、`modelSwitchMinTokens`）传入时仍会按与插件配置共用的校验规则校验，但摘要器不读取其值。
+- 其他已知 dsh-dcp 配置键（`pruneBeforeCompact`、`purgeErrorTurns`、`roundInterval`、`notice`、`onModelSwitch`、`modelSwitchMinTokens`、`uiLanguage`）传入时仍会按与插件配置共用的校验规则校验，但摘要器不读取其值。
 - 未知键被忽略：既不校验也不复制进解析后的配置。
 - `estimateMessageLike`：可选的 token 估算函数，约定见下文。
 

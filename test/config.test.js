@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DcpEngine } from '../lib/index.js'
-import { splitConfig, resolveDcpConfig, PROTECTED_TOOLS, NOTICE_DEFAULT, RUNTIME_SETTABLE } from '../lib/config.js'
+import { splitConfig, resolveDcpConfig, DCP_CONFIG_KEYS, PROTECTED_TOOLS, NOTICE_DEFAULT, RUNTIME_SETTABLE } from '../lib/config.js'
 
 test('splitConfig forwards basic keys and dcp keys', () => {
   const { basic, dcp } = splitConfig({
@@ -88,6 +88,31 @@ test('resolveDcpConfig and splitConfig handle showInSidebar as a volatile DCP kn
   assert.equal(empty.showInSidebar.get(), true)
   const hidden = /** @type {any} */ (DcpEngine.Config({ showInSidebar: false }))
   assert.equal(hidden.showInSidebar.get(), false)
+})
+
+test('uiLanguage defaults to auto, accepts the four values, and rejects others with an actionable message', () => {
+  assert.ok(DCP_CONFIG_KEYS.includes('uiLanguage'), 'DCP_CONFIG_KEYS lists uiLanguage')
+  assert.equal(resolveDcpConfig({}).uiLanguage, 'auto')
+  for (const value of ['auto', 'zh', 'en', 'ru']) {
+    assert.equal(resolveDcpConfig({ uiLanguage: value }).uiLanguage, value)
+  }
+  for (const bad of ['ja', '', 3]) {
+    assert.throws(
+      () => resolveDcpConfig({ uiLanguage: bad }),
+      (err) => err instanceof TypeError &&
+        err.message.includes('uiLanguage must be one of "auto", "zh", "en", "ru"') &&
+        err.message.includes(`(got ${JSON.stringify(bad)})`),
+      `uiLanguage ${JSON.stringify(bad)} must be rejected with an actionable message`,
+    )
+  }
+
+  const schemaDefault = /** @type {any} */ (DcpEngine.Config({}))
+  assert.equal(typeof schemaDefault.uiLanguage?.get, 'function', 'uiLanguage is a volatile reference')
+  assert.equal(schemaDefault.uiLanguage.get(), 'auto', 'schema default is auto')
+  for (const value of ['auto', 'zh', 'en', 'ru']) {
+    const materialized = /** @type {any} */ (DcpEngine.Config({ uiLanguage: value }))
+    assert.equal(materialized.uiLanguage.get(), value, `schema materializes ${value}`)
+  }
 })
 
 test('runtime settable keys are a closed documented set', () => {
