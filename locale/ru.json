@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh-dcp",
+    "description": "Детерминированное сжатие контекста без вызова LLM для dsh — команда /dcp работает сразу после установки.",
+    "detail": "detail/DETAIL.ru.md"
+  }
+}

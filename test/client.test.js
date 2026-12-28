@@ -1,6 +1,6 @@
 import { mock, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -201,7 +201,7 @@ function mountPage(options = {}) {
   const connection = options.connection
   const hasState = Object.prototype.hasOwnProperty.call(options, 'state')
   const state = options.state
-  const locale = options.locale === 'en' ? 'en' : 'zh'
+  const locale = options.locale === 'en' ? 'en' : options.locale === 'ru' ? 'ru' : 'zh'
   const rt = createTestRuntime()
   const { mod } = loadClientModule(rt.React)
   const { DcpConfigPage, dictionaries } = mod.__test
@@ -331,7 +331,8 @@ test('client/index.js registers plugins.bundle.config, main panel, and sidebar e
   mod.apply(ctx)
   assert.deepEqual(mod.inject, ['slots', 'locale'])
   assert.equal(dictRegistered.length, 1)
-  assert.ok(dictRegistered[0].dict.zh && dictRegistered[0].dict.en)
+  assert.ok(dictRegistered[0].dict.zh && dictRegistered[0].dict.en && dictRegistered[0].dict.ru)
+  assert.deepEqual(Object.keys(dictRegistered[0].dict), ['zh', 'en', 'ru'])
   const registered = regs.map((r) => [r.opts.name, r.opts.key ?? r.opts.id])
   assert.deepEqual(registered, [
     ['plugins.bundle.config', '@aiwayds/dsh-dcp'],
@@ -816,7 +817,7 @@ test('tag editor rows are wide, use host clearance, and avoid prototype theme ho
 })
 
 test('switches are native role=switch buttons with boolean aria-checked and localized on/off text', () => {
-  for (const [locale, onText, offText] of [['zh', '开', '关'], ['en', 'On', 'Off']]) {
+  for (const [locale, onText, offText] of [['zh', '开', '关'], ['en', 'On', 'Off'], ['ru', 'Вкл.', 'Выкл.']]) {
     const { render } = mountPage({ connection: null, locale })
     const tree = render()
     const switches = findAll(tree, (n) => n.props && n.props.role === 'switch')
@@ -862,6 +863,53 @@ test('i18n zh/en key sets match, new keys exist, unused key is removed', () => {
   assert.ok(!('pruneOff' in dictionaries.zh))
   assert.ok(!('summaryLine' in dictionaries.zh))
   assert.ok(!('roundOff' in dictionaries.zh))
+})
+
+test('i18n ru dictionary mirrors en keys, placeholders, and localized strings', () => {
+  const { mod } = loadClientModule()
+  const { dictionaries } = mod.__test
+  const en = dictionaries.en
+  const ru = dictionaries.ru
+  assert.ok(ru, 'ru dictionary must be registered')
+  const enKeys = Object.keys(en)
+  assert.deepEqual(Object.keys(ru), enKeys, 'ru key order must match en')
+  // Language-neutral values: brand names and language endonyms.
+  const neutral = new Map([
+    ['langZh', 'language endonym "中文 (zh)" is identical in every locale'],
+    ['langEn', 'language endonym "English (en)" is identical in every locale'],
+    ['coexistCompactOwnerMine', 'plugin brand name "dsh-dcp" is language-neutral'],
+    ['coexistCompactMine', '"dsh-dcp" is the owner shown after the fixed "/compact: " prefix'],
+  ])
+  const CYRILLIC = /[\u0400-\u04FF]/
+  const placeholders = (value) => (value.match(/\{\w+\}/g) ?? []).sort()
+  for (const key of enKeys) {
+    assert.equal(typeof ru[key], 'string', `ru.${key}`)
+    assert.ok(ru[key].length > 0, `ru.${key} must be non-empty`)
+    assert.deepEqual(placeholders(ru[key]), placeholders(en[key]), `ru.${key} placeholders must match en`)
+    if (neutral.has(key)) continue
+    assert.notEqual(ru[key], en[key], `ru.${key} must differ from en`)
+    assert.ok(CYRILLIC.test(ru[key]), `ru.${key} must contain Cyrillic`)
+  }
+})
+
+test('locale/ru.json metadata matches en/zh shape and its detail page exists', () => {
+  const readLocale = (name) => JSON.parse(readFileSync(path.join(repoRoot, 'locale', `${name}.json`), 'utf8'))
+  const en = readLocale('en')
+  const zh = readLocale('zh')
+  const ru = readLocale('ru')
+  assert.deepEqual(Object.keys(ru), Object.keys(en))
+  assert.deepEqual(Object.keys(ru.meta), Object.keys(en.meta))
+  assert.deepEqual(Object.keys(ru.meta), Object.keys(zh.meta))
+  assert.equal(ru.meta.title, en.meta.title)
+  assert.equal(ru.meta.detail, 'detail/DETAIL.ru.md')
+  for (const [name, locale] of [['en', en], ['zh', zh], ['ru', ru]]) {
+    for (const key of Object.keys(locale.meta)) {
+      assert.equal(typeof locale.meta[key], 'string', `${name}.meta.${key}`)
+    }
+    assert.ok(locale.meta.title.trim().length > 0, `${name}.meta.title must be non-empty`)
+    assert.ok(locale.meta.description.trim().length > 0, `${name}.meta.description must be non-empty`)
+    assert.ok(existsSync(path.join(repoRoot, locale.meta.detail)), `${name}.meta.detail must exist in the repo`)
+  }
 })
 
 test('save success and discard restore focus to the save status only after commit', async () => {
