@@ -609,6 +609,19 @@ window.__ModuleLoader__.load({
     const fallbackT = (key) => key
     const translatorOf = (t) => (typeof t === 'function' ? t : fallbackT)
 
+    // One translator per explicit language, built once so repeated resolves keep the same reference.
+    const uiTranslators = {}
+    for (const lang of UI_LANGUAGES) {
+      const table = dictionaries[lang]
+      uiTranslators[lang] = (key) => {
+        const localized = table[key]
+        if (typeof localized === 'string') return localized
+        const english = dictionaries.en[key]
+        if (typeof english === 'string') return english
+        return key
+      }
+    }
+
     /**
      * Resolve the translator used for this plugin's interface text.
      * `auto` (and any missing/unrecognized value) returns the host translator
@@ -616,16 +629,7 @@ window.__ModuleLoader__.load({
      * and then to the key itself.
      */
     function resolveUiTranslator(uiLanguage, hostT) {
-      if (UI_LANGUAGES.includes(uiLanguage)) {
-        const table = dictionaries[uiLanguage]
-        return (key) => {
-          const localized = table[key]
-          if (typeof localized === 'string') return localized
-          const english = dictionaries.en[key]
-          if (typeof english === 'string') return english
-          return key
-        }
-      }
+      if (UI_LANGUAGES.includes(uiLanguage)) return uiTranslators[uiLanguage]
       return hostT
     }
 
@@ -2044,13 +2048,19 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
       return value.showInSidebar !== false
     }
 
-    /** Subscribe a component to the live `configForms` entry for `dsh-dcp`. */
-    function useConfigSnapshot(ctx, providedForm) {
-      const [lateForm, setLateForm] = useState(() => (providedForm ? undefined : configFormOf(ctx)))
-      const form = providedForm || lateForm
-      const [snapshot, setSnapshot] = useState(() => readFormSnapshot(form))
+    /**
+     * Subscribe a component to the live `configForms` entry for `dsh-dcp`.
+     * When `live` (`{ form, snapshot }`) is passed, the caller already owns the
+     * subscription and this hook reuses it instead of attaching another one.
+     */
+    function useConfigSnapshot(ctx, providedForm, live) {
+      const reuse = Boolean(live)
+      const [lateForm, setLateForm] = useState(() => (providedForm || reuse ? undefined : configFormOf(ctx)))
+      const form = reuse ? live.form : (providedForm || lateForm)
+      const [snapshot, setSnapshot] = useState(() => (reuse ? live.snapshot : readFormSnapshot(form)))
 
       useEffect(() => {
+        if (reuse) return undefined
         if (providedForm) {
           setLateForm(undefined)
           return undefined
@@ -2075,9 +2085,10 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
           active = false
           if (typeof dispose === 'function') dispose()
         }
-      }, [ctx, providedForm])
+      }, [ctx, providedForm, reuse])
 
       useEffect(() => {
+        if (reuse) return undefined
         if (!form) {
           setSnapshot(undefined)
           return undefined
@@ -2088,8 +2099,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
         return () => {
           if (typeof unsubscribe === 'function') unsubscribe()
         }
-      }, [form])
+      }, [form, reuse])
 
+      if (reuse) return { form: live.form, snapshot: live.snapshot }
       return { form, snapshot }
     }
 
@@ -3188,9 +3200,9 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     }
 
     /** Wrapper that binds a live `configForms` entry when rendered without `props.form`. */
-    function LiveConfigHost({ ctx, t, providedForm, header }) {
+    function LiveConfigHost({ ctx, t, providedForm, live, header }) {
       const hostT = translatorOf(t)
-      const { form, snapshot } = useConfigSnapshot(ctx, providedForm)
+      const { form, snapshot } = useConfigSnapshot(ctx, providedForm, live)
       const tr = resolveUiTranslator(uiLanguageOfSnapshot(snapshot), hostT)
       const [loadTimedOut, setLoadTimedOut] = useState(false)
 
@@ -3266,14 +3278,14 @@ body[data-ds-dark-theme] .dsh-dcp-cfg {
     /** Standalone panel opened from the left sidebar navigation entry. */
     function DcpSidebarPanel({ ctx, t }) {
       const hostT = translatorOf(t)
-      const { snapshot } = useConfigSnapshot(ctx, undefined)
-      const tr = resolveUiTranslator(uiLanguageOfSnapshot(snapshot), hostT)
+      const live = useConfigSnapshot(ctx, undefined)
+      const tr = resolveUiTranslator(uiLanguageOfSnapshot(live.snapshot), hostT)
       const header = h('header', { className: 'dsh-dcp-panel-head' },
         h('h1', { className: 'dsh-dcp-panel-title' }, tr('panelTitle')),
         h('p', { className: 'dsh-dcp-panel-desc' }, tr('panelDesc')),
       )
       return h('div', { className: 'dsh-dcp-panel', 'data-dcp-sidebar-panel': '' },
-        h(LiveConfigHost, { ctx, t: hostT, providedForm: undefined, header }),
+        h(LiveConfigHost, { ctx, t: hostT, providedForm: live.form, live, header }),
       )
     }
 

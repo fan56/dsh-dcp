@@ -2434,6 +2434,10 @@ test('resolveUiTranslator: auto and invalid values defer to host; explicit langu
     assert.equal(tr('tabStatus'), dictionaries[lang].tabStatus)
     assert.equal(hostCalls.length, 0, `${lang}: host translator must not be called`)
   }
+  const ruFirst = resolveUiTranslator('ru', hostT)
+  assert.equal(resolveUiTranslator('ru', hostT), ruFirst, 'explicit language translator keeps a stable identity across resolves')
+  assert.equal(resolveUiTranslator('ru', (key) => key), ruFirst, 'explicit language translator identity does not depend on the host translator')
+  assert.equal(resolveUiTranslator('auto', hostT), hostT, 'auto still returns the exact host translator')
 
   dictionaries.en.__onlyEn = 'English only'
   dictionaries.ru.__onlyRu = 'Только ru'
@@ -2578,6 +2582,19 @@ test('LiveConfigHost and DcpSidebarPanel re-render in place when uiLanguage chan
     assert.ok(textOf(hostEl.props.header).includes(dictionaries.ru.panelTitle), 'header handed to the page is Russian')
     assert.ok(textOf(hostEl.props.header).includes(dictionaries.ru.panelDesc))
     assert.equal(listeners.size, 1, 'single subscription for the panel host')
+
+    // The nested settings host reuses the panel's live snapshot instead of subscribing again.
+    const nestedRt = createTestRuntime()
+    const { mod: nestedMod } = loadClientModule(nestedRt.React)
+    const nestedTree = nestedRt.render(nestedMod.__test.LiveConfigHost, hostEl.props)
+    assert.equal(listeners.size, 1, 'nested LiveConfigHost must not add a second subscription')
+    assert.equal(nestedTree.type, nestedMod.__test.DcpConfigPage)
+    assert.equal(nestedTree.props.t('tabStatus'), dictionaries.ru.tabStatus)
+    assert.equal(nestedTree.props.state, snapshot)
+    nestedRt.unmount()
+    assert.equal(listeners.size, 1, 'unmounting the nested host must not drop the panel subscription')
+    rt.unmount()
+    assert.equal(listeners.size, 0, 'unmounting the panel drops its single subscription')
   }
 
   // Direct page rerender keeps its own state (active tab) in place.
