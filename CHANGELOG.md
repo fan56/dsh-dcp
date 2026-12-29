@@ -8,6 +8,14 @@ All notable changes to dsh-dcp are documented here. The format follows
 ### Changed
 - Switch license from Apache-2.0 to Apache 2.0-NC (source-available, No Claude exclusion; see LICENSE).
 
+## [0.23.1] - 2026-12-29
+
+### Fixed
+- **False red `/compact` status under DSH 0.4 Web/Desktop presets (`lib/coexist.js`)** — `buildStatusSnapshot` now falls back to active preset-scoped official `compaction-basic` providers when the root compaction scope is empty (consistent with `buildCoexistFacts` and `officialAutoState`), so the Status card and `/dcp status` report `official` instead of red `none` (Refs #27). Root-scoped providers still take precedence, and non-active preset providers or scan errors continue to report `none`.
+
+### Changed
+- **Documented DSH 0.4 Web/Desktop preset limitation (`README.md`, `README.en.md`)** — noted that `dsh-web-app` disables root `compaction-basic`/`command-compact` and mounts isolated preset-local instances whose `auto` setting cannot be patched by a bundle without replacing entire preset definitions.
+
 ## [0.23.0] - 2026-12-29
 
 ### Added

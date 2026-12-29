@@ -697,6 +697,148 @@ test('buildStatusSnapshot reports paused/manual/compactEngine variants', () => {
   assert.equal(failed.officialAuto, 'unknown')
 })
 
+test('buildStatusSnapshot reports official compactEngine for active preset-scoped official providers', () => {
+  const presetOfficialOn = provider({
+    entryId: 'compaction-basic',
+    classify: 'official',
+    sameScopeAsRoot: false,
+    isActive: true,
+    impl: implConfig({ auto: true }),
+  })
+  const onSnapshot = buildStatusSnapshot({
+    scan: scan({ official: [presetOfficialOn], rootActive: null }),
+    isolate: true,
+    replacement: false,
+  })
+  assert.deepEqual(onSnapshot, {
+    isolated: true,
+    replacementMount: false,
+    auto: 'on',
+    pauseReason: null,
+    officialAuto: 'on',
+    compactEngine: 'official',
+  })
+
+  const presetOfficialOff = provider({
+    entryId: 'compaction-basic',
+    classify: 'official',
+    sameScopeAsRoot: false,
+    isActive: true,
+    impl: implConfig({ auto: false }),
+  })
+  const offSnapshot = buildStatusSnapshot({
+    scan: scan({ official: [presetOfficialOff], rootActive: null }),
+    isolate: true,
+    replacement: false,
+  })
+  assert.deepEqual(offSnapshot, {
+    isolated: true,
+    replacementMount: false,
+    auto: 'on',
+    pauseReason: null,
+    officialAuto: 'off',
+    compactEngine: 'official',
+  })
+})
+
+test('buildStatusSnapshot keeps compactEngine none for non-active preset official providers or scan errors', () => {
+  for (const state of [0, 1, 3, 4, 5]) {
+    const inactive = provider({
+      entryId: 'compaction-basic',
+      classify: 'official',
+      sameScopeAsRoot: false,
+      state,
+      isActive: false,
+      isTransitioning: state === 0 || state === 1 || state === 5,
+      impl: implConfig({ auto: true }),
+    })
+    const snapshot = buildStatusSnapshot({
+      scan: scan({ official: [inactive], rootActive: null }),
+      isolate: true,
+      replacement: false,
+    })
+    assert.equal(snapshot.compactEngine, 'none', `state=${state}`)
+  }
+
+  const presetActive = provider({
+    entryId: 'compaction-basic',
+    classify: 'official',
+    sameScopeAsRoot: false,
+    isActive: true,
+    impl: implConfig({ auto: true }),
+  })
+  const errorSnapshot = buildStatusSnapshot({
+    scan: scan({ official: [presetActive], rootActive: null, error: 'store unavailable' }),
+    isolate: true,
+    replacement: false,
+  })
+  assert.equal(errorSnapshot.compactEngine, 'none')
+})
+
+test('buildStatusSnapshot prefers root-scoped mine or other over preset-scoped official providers', () => {
+  const presetOfficial = provider({
+    entryId: 'compaction-basic',
+    classify: 'official',
+    sameScopeAsRoot: false,
+    isActive: true,
+    impl: implConfig({ auto: true }),
+  })
+  const mine = provider({ entryId: 'dsh-dcp', sameScopeAsRoot: true, isActive: true })
+  assert.equal(
+    buildStatusSnapshot({
+      scan: scan({ mine: [mine], official: [presetOfficial], rootActive: mine }),
+      isolate: false,
+      replacement: true,
+    }).compactEngine,
+    'mine',
+  )
+
+  const third = provider({ entryId: 'third', sameScopeAsRoot: true, isActive: true, impl: implConfig({ auto: true }) })
+  assert.equal(
+    buildStatusSnapshot({
+      scan: scan({ others: [third], official: [presetOfficial], rootActive: third }),
+      isolate: true,
+      replacement: false,
+    }).compactEngine,
+    'other',
+  )
+})
+
+test('scanCompactionProviders + buildStatusSnapshot handle DSH 0.4 Web/Desktop preset layout', () => {
+  const kRoot = Symbol.for('cordis.root')
+  const kIsolate = Symbol.for('cordis.isolate')
+  const rootScope = Symbol('root')
+  const dcpScope = Symbol('dsh-dcp')
+  const standardPresetScope = Symbol('preset-standard')
+  const ptcPresetScope = Symbol('preset-ptc')
+  const root = { [kIsolate]: { compaction: rootScope }, reflect: { store: Object.create(null) } }
+  root[kRoot] = root
+
+  const ownFiber = { name: 'DcpEngine', state: 2, entry: { id: 'dsh-dcp', options: { id: 'dsh-dcp', name: '@aiwayds/dsh-dcp' } } }
+  const standardFiber = { name: 'BasicCompactionEngine', state: 2, entry: { id: 'compaction-basic', options: { id: 'compaction-basic', name: OFFICIAL_PACKAGE } } }
+  const ptcFiber = { name: 'BasicCompactionEngine', state: 2, entry: { id: 'compaction-basic', options: { id: 'compaction-basic', name: OFFICIAL_PACKAGE } } }
+
+  root.reflect.store[dcpScope] = { name: 'compaction', ctx: { fiber: ownFiber }, value: { config: { auto: true } } }
+  root.reflect.store[standardPresetScope] = { name: 'compaction', ctx: { fiber: standardFiber }, value: { config: { auto: true } } }
+  root.reflect.store[ptcPresetScope] = { name: 'compaction', ctx: { fiber: ptcFiber }, value: { config: { auto: true } } }
+
+  const result = scanCompactionProviders(root, ownFiber)
+  assert.equal(result.error, null)
+  assert.equal(result.rootActive, null)
+  assert.equal(result.official.length, 2)
+  assert.equal(result.mine.length, 1)
+
+  const snapshot = buildStatusSnapshot({ scan: result, isolate: true, replacement: false })
+  assert.deepEqual(snapshot, {
+    isolated: true,
+    replacementMount: false,
+    auto: 'on',
+    pauseReason: null,
+    officialAuto: 'on',
+    compactEngine: 'official',
+  })
+})
+
 test('buildStatusSnapshot never leaks raw paths, fiber refs or entry names', () => {
   const third = provider({
     entryId: 'third',
